@@ -50,6 +50,10 @@ impl GitHub {
 }
 
 impl Module for GitHub {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         "GitHub"
     }

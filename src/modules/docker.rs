@@ -40,6 +40,10 @@ pub fn parse_compose_line(line: &str) -> Option<(String, String, String)> {
 }
 
 impl Module for Docker {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         "Docker"
     }

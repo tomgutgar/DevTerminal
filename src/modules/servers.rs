@@ -323,6 +323,10 @@ impl Servers {
 }
 
 impl Module for Servers {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         i18n::text("Servers", "Servidores")
     }

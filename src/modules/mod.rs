@@ -59,6 +59,14 @@ pub trait Module {
     fn clip(&self) -> Option<String> {
         None
     }
+    /// The list on screen, if any (for mouse selection).
+    fn list(&mut self) -> Option<&mut crate::ui::ListView> {
+        None
+    }
+    /// A left click: true if it selected something (a second one = Enter).
+    fn click(&mut self, x: u16, y: u16) -> bool {
+        self.list().is_some_and(|l| l.click(x, y))
+    }
 }
 
 pub fn all(cfg: &Config) -> Vec<Box<dyn Module>> {

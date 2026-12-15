@@ -45,6 +45,8 @@ pub struct ListView {
     pub state: ListState,
     pub filter: String,
     pub filtering: bool,
+    /// Where it was last drawn, to map a click to a row.
+    area: Rect,
 }
 
 impl ListView {
@@ -54,6 +56,7 @@ impl ListView {
             state: ListState::default(),
             filter: String::new(),
             filtering: false,
+            area: Rect::default(),
         }
     }
 
@@ -166,7 +169,23 @@ impl ListView {
         }
     }
 
+    /// Selects the clicked row; true if it hit one.
+    pub fn click(&mut self, x: u16, y: u16) -> bool {
+        let a = self.area;
+        if x <= a.x || x + 1 >= a.x + a.width {
+            return false;
+        }
+        match row_at(a, self.state.offset(), self.visible().len(), y) {
+            Some(i) => {
+                self.state.select(Some(i));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn draw(&mut self, f: &mut Frame, area: Rect, title: &str, color: Color) {
+        self.area = area;
         let title = if self.filter.is_empty() && !self.filtering {
             title.to_string()
         } else {
@@ -191,5 +210,30 @@ impl ListView {
             )
             .highlight_symbol("▶ ");
         f.render_stateful_widget(list, area, &mut self.state);
+    }
+}
+
+/// Row index under `y` in a bordered list drawn at `area`, scrolled by `offset`.
+fn row_at(area: Rect, offset: usize, len: usize, y: u16) -> Option<usize> {
+    if y <= area.y || y + 1 >= area.y + area.height {
+        return None;
+    }
+    let i = offset + (y - area.y - 1) as usize;
+    (i < len).then_some(i)
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn click_to_row() {
+        let a = Rect::new(0, 3, 80, 10); // visible rows at y = 4..=11
+        assert_eq!(super::row_at(a, 0, 50, 3), None); // top border
+        assert_eq!(super::row_at(a, 0, 50, 4), Some(0));
+        assert_eq!(super::row_at(a, 0, 50, 11), Some(7));
+        assert_eq!(super::row_at(a, 0, 50, 12), None); // bottom border
+        assert_eq!(super::row_at(a, 20, 50, 5), Some(21)); // scrolled
+        assert_eq!(super::row_at(a, 0, 2, 6), None); // below the last row
     }
 }

@@ -70,6 +70,10 @@ impl K8s {
 }
 
 impl Module for K8s {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         "K8s"
     }

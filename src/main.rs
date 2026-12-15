@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 const AUTO_REFRESH: Duration = Duration::from_secs(3);
 
 use anyhow::{bail, Result};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Tabs, Wrap};
@@ -23,6 +27,16 @@ use ratatui::{DefaultTerminal, Frame};
 
 use modules::{Action, Module};
 use ui::{block, block_c, centered};
+
+/// Two clicks on the same row within this time = Enter.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Clickable area recorded while drawing.
+enum Hit {
+    Tab(usize),
+    /// Does the same as that key.
+    Key(KeyCode),
+}
 
 enum Overlay {
     Confirm { msg: String, cmd: Vec<String>, show: bool },
@@ -45,15 +59,38 @@ struct App {
     behind: usize,
     /// Ctrl+U: quit, pull, reinstall and relaunch.
     update: bool,
+    /// Tabs and dialog buttons of the last frame.
+    hits: Vec<(Rect, Hit)>,
+    /// A click outside the open overlay closes it.
+    overlay_area: Rect,
+    /// Time and row of the last click, to detect a double click.
+    last_click: Option<(Instant, u16)>,
+}
+
+fn mouse_capture(on: bool) {
+    let _ = if on {
+        execute!(std::io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(std::io::stdout(), DisableMouseCapture)
+    };
 }
 
 fn main() -> Result<()> {
     let cfg = config::load()?;
     i18n::init(&cfg.language);
     theme::init(&cfg.theme);
+    // ratatui doesn't enable the mouse, nor disable it on a panic: without
+    // this hook the terminal would keep spewing escape codes on mouse moves.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        mouse_capture(false);
+        hook(info);
+    }));
     let mut terminal = ratatui::init();
+    mouse_capture(true);
     let mut app = App::new(&cfg);
     let res = app.run(&mut terminal);
+    mouse_capture(false);
     ratatui::restore();
     res?;
     if app.update {
@@ -131,6 +168,9 @@ impl App {
             updates: check_updates(),
             behind: 0,
             update: false,
+            hits: Vec::new(),
+            overlay_area: Rect::default(),
+            last_click: None,
         }
     }
 
@@ -158,41 +198,91 @@ impl App {
                 }
                 continue;
             }
-            let Event::Key(key) = event::read()? else { continue };
-            if key.kind != KeyEventKind::Press {
-                continue;
+            let quit = match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key, terminal),
+                Event::Mouse(m) => self.mouse(m, terminal),
+                _ => false,
+            };
+            if quit {
+                return Ok(());
             }
-            self.notice = None;
-            if self.overlay.is_some() {
-                self.overlay_key(key, terminal);
-                continue;
+        }
+    }
+
+    /// true = quit the application.
+    fn handle_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> bool {
+        self.notice = None;
+        if self.overlay.is_some() {
+            self.overlay_key(key, terminal);
+            return false;
+        }
+        match self.modules[self.active].on_key(key) {
+            Action::Ignored => return self.global_key(key),
+            Action::Handled => {}
+            Action::Refresh => self.pending_refresh = true,
+            Action::Run { cmd, confirm: Some(msg), show } => {
+                self.overlay = Some(Overlay::Confirm { msg, cmd, show });
             }
-            match self.modules[self.active].on_key(key) {
-                Action::Ignored => {
-                    if self.global_key(key) {
-                        return Ok(());
+            Action::Run { cmd, confirm: None, show } => self.exec(&cmd, show),
+            Action::Interactive(cmd) => self.run_interactive(terminal, &cmd),
+            Action::Prompt { label, template, interactive, show } => {
+                self.overlay = Some(Overlay::Prompt {
+                    label,
+                    template,
+                    interactive,
+                    show,
+                    input: String::new(),
+                });
+            }
+            Action::Show { title, text } => {
+                self.overlay = Some(Overlay::Pane { title, text, scroll: 0 });
+            }
+        }
+        false
+    }
+
+    /// The mouse does what the keys do: each gesture is mapped to a key.
+    /// true = quit the application.
+    fn mouse(&mut self, m: MouseEvent, terminal: &mut DefaultTerminal) -> bool {
+        let key = KeyEvent::from;
+        let (x, y) = (m.column, m.row);
+        let inside = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+        match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let code = if m.kind == MouseEventKind::ScrollUp { KeyCode::Up } else { KeyCode::Down };
+                // In the text pane, 3 lines per wheel step.
+                let n = if matches!(self.overlay, Some(Overlay::Pane { .. })) { 3 } else { 1 };
+                (0..n).any(|_| self.handle_key(key(code), terminal))
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(i) = self.hits.iter().position(|(r, _)| inside(r)) {
+                    return match self.hits[i].1 {
+                        Hit::Tab(t) => {
+                            if t != self.active {
+                                self.active = t;
+                                self.pending_refresh = true;
+                            }
+                            false
+                        }
+                        Hit::Key(code) => self.handle_key(key(code), terminal),
+                    };
+                }
+                if self.overlay.is_some() {
+                    if !inside(&self.overlay_area) {
+                        self.handle_key(key(KeyCode::Esc), terminal);
                     }
+                    return false;
                 }
-                Action::Handled => {}
-                Action::Refresh => self.pending_refresh = true,
-                Action::Run { cmd, confirm: Some(msg), show } => {
-                    self.overlay = Some(Overlay::Confirm { msg, cmd, show });
+                if !self.modules[self.active].click(x, y) {
+                    return false;
                 }
-                Action::Run { cmd, confirm: None, show } => self.exec(&cmd, show),
-                Action::Interactive(cmd) => self.run_interactive(terminal, &cmd),
-                Action::Prompt { label, template, interactive, show } => {
-                    self.overlay = Some(Overlay::Prompt {
-                        label,
-                        template,
-                        interactive,
-                        show,
-                        input: String::new(),
-                    });
-                }
-                Action::Show { title, text } => {
-                    self.overlay = Some(Overlay::Pane { title, text, scroll: 0 });
-                }
+                let double = self
+                    .last_click
+                    .is_some_and(|(t, row)| row == y && t.elapsed() < DOUBLE_CLICK);
+                self.last_click = (!double).then(|| (Instant::now(), y));
+                double && self.handle_key(key(KeyCode::Enter), terminal)
             }
+            _ => false,
         }
     }
 
@@ -313,11 +403,13 @@ impl App {
         if cmd.is_empty() {
             return;
         }
+        mouse_capture(false);
         ratatui::restore();
         let status = std::process::Command::new(runner::program(&cmd[0]))
             .args(&cmd[1..])
             .status();
         *terminal = ratatui::init();
+        mouse_capture(true);
         let _ = terminal.clear();
         if let Err(e) = status {
             self.overlay = Some(Overlay::Pane {
@@ -357,6 +449,11 @@ impl App {
                 i18n::text("new commits, Ctrl+U to update", "commits nuevos, Ctrl+U para actualizar")
             );
         }
+        self.hits = tab_rects(header, &titles)
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, Hit::Tab(i)))
+            .collect();
         f.render_widget(
             Tabs::new(titles)
                 .select(self.active)
@@ -385,6 +482,11 @@ impl App {
             footer,
         );
 
+        self.overlay_area = match self.overlay {
+            Some(Overlay::Pane { .. }) => centered(f.area(), 90, 85),
+            Some(_) => centered(f.area(), 60, 25),
+            None => Rect::default(),
+        };
         match &self.overlay {
             Some(Overlay::Pane { title, text, scroll }) => {
                 let area = centered(f.area(), 90, 85);
@@ -402,16 +504,23 @@ impl App {
             }
             Some(Overlay::Confirm { msg, .. }) => {
                 let area = centered(f.area(), 60, 25);
-                f.render_widget(Clear, area);
-                f.render_widget(
-                    Paragraph::new(format!(
-                        "{msg}\n\n{}",
-                        i18n::text("Enter/y confirm · Esc/n cancel", "Enter/y confirmar · Esc/n cancelar")
-                    ))
-                        .block(block(i18n::text("Confirm", "Confirmar")))
-                        .wrap(Wrap { trim: false }),
-                    area,
+                // The last line is two clickable buttons.
+                let (yes, no) = (
+                    i18n::text("[ Enter/y confirm ]", "[ Enter/y confirmar ]"),
+                    i18n::text("[ Esc/n cancel ]", "[ Esc/n cancelar ]"),
                 );
+                let p = Paragraph::new(format!("{msg}\n\n{yes}  {no}"))
+                    .block(block(i18n::text("Confirm", "Confirmar")))
+                    .wrap(Wrap { trim: false });
+                let y = area.y + p.line_count(area.width.saturating_sub(2)).saturating_sub(2) as u16;
+                if y + 1 < area.y + area.height {
+                    let (w_yes, w_no) = (yes.chars().count() as u16, no.chars().count() as u16);
+                    self.hits.push((Rect::new(area.x + 1, y, w_yes, 1), Hit::Key(KeyCode::Enter)));
+                    self.hits
+                        .push((Rect::new(area.x + 1 + w_yes + 2, y, w_no, 1), Hit::Key(KeyCode::Esc)));
+                }
+                f.render_widget(Clear, area);
+                f.render_widget(p, area);
             }
             Some(Overlay::Prompt { label, input, .. }) => {
                 let area = centered(f.area(), 60, 25);
@@ -427,6 +536,40 @@ impl App {
                 );
             }
             None => {}
+        }
+    }
+}
+
+/// Where `Tabs` draws each title inside a bordered header: " title " plus a 1-wide divider.
+fn tab_rects(area: Rect, titles: &[Line]) -> Vec<Rect> {
+    let mut x = area.x + 1;
+    titles
+        .iter()
+        .map(|t| {
+            let w = t.width() as u16 + 2;
+            x += w + 1;
+            Rect::new(x - w - 1, area.y + 1, w, 1)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::text::Line;
+    use ratatui::widgets::{Block, Borders, Tabs, Widget};
+
+    /// The clickable areas land exactly on what Tabs draws.
+    #[test]
+    fn tab_hits_match_render() {
+        let titles: Vec<Line> = ["1 Dashboard", "2 Git", "3 GitHub", "4 Docker"].map(Line::from).to_vec();
+        let area = Rect::new(0, 0, 80, 3);
+        let mut buf = Buffer::empty(area);
+        Tabs::new(titles.clone()).block(Block::default().borders(Borders::ALL)).render(area, &mut buf);
+        for (r, t) in super::tab_rects(area, &titles).iter().zip(&titles) {
+            let shown: String = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].symbol().to_string()).collect();
+            assert_eq!(shown, format!(" {} ", t));
         }
     }
 }

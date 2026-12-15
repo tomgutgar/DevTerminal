@@ -229,6 +229,10 @@ impl Packages {
 }
 
 impl Module for Packages {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         i18n::text("Packages", "Paquetes")
     }

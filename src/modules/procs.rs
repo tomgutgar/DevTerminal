@@ -23,6 +23,10 @@ impl Procs {
 }
 
 impl Module for Procs {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         i18n::text("Processes", "Procesos")
     }

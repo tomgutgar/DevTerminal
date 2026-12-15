@@ -160,6 +160,11 @@ impl Logs {
 }
 
 impl Module for Logs {
+    /// Only the services view is a list; the log is plain text.
+    fn list(&mut self) -> Option<&mut ListView> {
+        (self.view == 1).then_some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         i18n::text("System", "Sistema")
     }

@@ -114,6 +114,10 @@ impl GitMod {
 }
 
 impl Module for GitMod {
+    fn list(&mut self) -> Option<&mut ListView> {
+        Some(&mut self.list)
+    }
+
     fn title(&self) -> &'static str {
         "Git"
     }
