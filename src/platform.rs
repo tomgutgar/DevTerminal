@@ -36,21 +36,32 @@ pub fn kill(pid: &str, force: bool) -> Vec<String> {
     }
 }
 
+/// Valid Windows `ProcessPriorityClass` values accepted by `renice`.
+const WIN_PRIORITIES: [&str; 5] = ["Idle", "BelowNormal", "Normal", "AboveNormal", "High"];
+
+/// Validates a Windows process priority class (case-insensitive) to prevent
+/// PowerShell injection when substituting user input into `renice`.
+pub fn is_valid_win_priority(input: &str) -> bool {
+    let s = input.trim();
+    WIN_PRIORITIES.iter().any(|p| p.eq_ignore_ascii_case(s))
+}
+
 /// Change a process priority: `renice` on Unix, `PriorityClass` on Windows.
 /// Returns (prompt label, template with `{}`).
 pub fn renice(pid: &str) -> (String, Vec<String>) {
     if WIN {
+        let safe_pid: String = pid.chars().filter(char::is_ascii_digit).collect();
         (
             if crate::i18n::es() {
-                format!("Prioridad de {pid} (Idle · BelowNormal · Normal · AboveNormal · High)")
+                format!("Prioridad de {safe_pid} (Idle · BelowNormal · Normal · AboveNormal · High)")
             } else {
-                format!("Priority for {pid} (Idle · BelowNormal · Normal · AboveNormal · High)")
+                format!("Priority for {safe_pid} (Idle · BelowNormal · Normal · AboveNormal · High)")
             },
             s(&[
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                &format!("(Get-Process -Id {pid}).PriorityClass='{{}}'"),
+                &format!("(Get-Process -Id {safe_pid}).PriorityClass='{{}}'"),
             ]),
         )
     } else {
@@ -61,15 +72,33 @@ pub fn renice(pid: &str) -> (String, Vec<String>) {
     }
 }
 
+/// Quotes a single PowerShell argument safely unless it is a pure ASCII `-Flag`.
+fn ps_arg(arg: &str) -> String {
+    if let Some(rest) = arg.strip_prefix('-') {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return arg.to_string();
+        }
+    }
+    format!("'{}'", arg.replace('\'', "''"))
+}
+
 /// Runs a command with elevated privileges: `sudo` on Unix, UAC on Windows.
 pub fn elevate(cmd: &[&str]) -> Vec<String> {
     if WIN {
-        let inner = cmd.join(" ").replace('\'', "''");
+        let inner = match cmd.split_first() {
+            Some((prog, args)) => {
+                let mut parts = vec![format!("& {}", ps_arg(prog))];
+                parts.extend(args.iter().map(|a| ps_arg(a)));
+                parts.join(" ")
+            }
+            None => String::new(),
+        };
+        let outer = inner.replace('\'', "''");
         s(&[
             "powershell",
             "-NoProfile",
             "-Command",
-            &format!("Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command','{inner}'"),
+            &format!("Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command','{outer}'"),
         ])
     } else {
         let mut v = s(&["sudo"]);
@@ -99,26 +128,21 @@ pub fn editor() -> String {
         .unwrap_or_else(|_| if WIN { "notepad".into() } else { "nano".into() })
 }
 
-/// Full-screen `git diff` of one file through delta.
-pub fn diff_delta(repo: &str, path: &str) -> Vec<String> {
-    if WIN {
-        s(&[
-            "cmd",
-            "/c",
-            &format!(r#"git -C "{repo}" diff HEAD -- "{path}" | delta --paging=always"#),
-        ])
-    } else {
-        // Positional arguments: paths with spaces or quotes break nothing.
-        let mut v = s(&[
-            "sh",
-            "-c",
-            r#"git -C "$1" diff HEAD -- "$2" | delta --paging=always"#,
-            "sh",
-        ]);
-        v.push(repo.into());
-        v.push(path.into());
-        v
-    }
+/// Full-screen `git diff` of one file piped directly into `delta` without a shell.
+/// Returns `(producer, consumer)` commands to connect via `Stdio::piped()`.
+pub fn diff_delta(repo: &str, path: &str) -> (Vec<String>, Vec<String>) {
+    (
+        vec![
+            "git".into(),
+            "-C".into(),
+            repo.into(),
+            "diff".into(),
+            "HEAD".into(),
+            "--".into(),
+            path.into(),
+        ],
+        s(&["delta", "--paging=always"]),
+    )
 }
 
 /// Local date, replacing the Unix `date +%A ...` call.
@@ -136,4 +160,35 @@ pub fn now() -> String {
         days[t.weekday().num_days_from_monday() as usize],
         t.format("%d/%m/%Y  %H:%M")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_win_priority() {
+        for ok in ["Idle", "BelowNormal", "Normal", "AboveNormal", "High", "high", " normal "] {
+            assert!(is_valid_win_priority(ok), "{ok} should be valid");
+        }
+        for bad in ["", "Realtime", "Normal'; calc.exe; '", "Normal; ls", "$(whoami)"] {
+            assert!(!is_valid_win_priority(bad), "{bad} should be rejected");
+        }
+    }
+
+    #[test]
+    fn quotes_ps_args_safely() {
+        assert_eq!(ps_arg("-Name"), "-Name");
+        assert_eq!(ps_arg("Spooler"), "'Spooler'");
+        assert_eq!(ps_arg("a'b; calc"), "'a''b; calc'");
+        assert_eq!(ps_arg("$(whoami)"), "'$(whoami)'");
+    }
+
+    #[test]
+    fn diff_delta_avoids_shell() {
+        let (prod, cons) = diff_delta("/tmp/repo", r#"weird" & calc & ".txt"#);
+        assert_eq!(prod[0], "git");
+        assert_eq!(prod.last().unwrap(), r#"weird" & calc & ".txt"#);
+        assert_eq!(cons, vec!["delta", "--paging=always"]);
+    }
 }

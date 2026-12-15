@@ -19,6 +19,8 @@ pub struct Logs {
     view: usize,
     text: String,
     scroll: u16,
+    /// Follow the tail on auto-refresh only until the user scrolls up.
+    at_bottom: bool,
     errors_only: bool,
     list: ListView,
 }
@@ -39,12 +41,21 @@ impl Logs {
             view: 0,
             text: String::new(),
             scroll: 0,
+            at_bottom: true,
             errors_only: false,
             list: ListView::new(),
         }
     }
 
+    fn tail_scroll(&self) -> u16 {
+        (self.text.lines().count().min(u16::MAX as usize) as u16).saturating_sub(20)
+    }
+
     fn refresh_logs(&mut self) {
+        if !platform::WIN && !has_bin("journalctl") {
+            self.text = i18n::text("journalctl not available", "journalctl no está disponible").into();
+            return;
+        }
         let cmd = if platform::WIN {
             // The System and Application logs are the practical equivalent of
             // the journal. Sorted oldest-first, the way journalctl prints them.
@@ -71,11 +82,20 @@ impl Logs {
             c
         };
         self.text = run_cmd(&cmd).unwrap_or_else(|e| e.to_string());
-        // Start at the bottom, where the recent stuff is
-        self.scroll = (self.text.lines().count() as u16).saturating_sub(20);
+        // Keep following the tail only if the user hasn't scrolled up.
+        if self.at_bottom {
+            self.scroll = self.tail_scroll();
+        }
     }
 
     fn refresh_services(&mut self) {
+        if !platform::WIN && !has_bin("systemctl") {
+            self.list.set_items(vec![(
+                i18n::text("systemctl not available", "systemctl no está disponible").into(),
+                String::new(),
+            )]);
+            return;
+        }
         let cmd = if platform::WIN {
             platform::ps(
                 "Get-Service | Sort-Object Name | ForEach-Object \
@@ -151,7 +171,7 @@ impl Logs {
                 "stop" => "Stop-Service",
                 _ => "Restart-Service",
             };
-            platform::elevate(&[cmdlet, "-Name", &format!("'{}'", unit.replace('\'', "''"))])
+            platform::elevate(&[cmdlet, "-Name", unit])
         } else {
             platform::elevate(&["systemctl", verb, unit])
         };
@@ -170,10 +190,6 @@ impl Module for Logs {
     }
 
     fn refresh(&mut self) {
-        if !platform::WIN && !has_bin("journalctl") {
-            self.text = i18n::text("journalctl not available", "journalctl no está disponible").into();
-            return;
-        }
         match self.view {
             0 => self.refresh_logs(),
             _ => self.refresh_services(),
@@ -229,22 +245,27 @@ impl Module for Logs {
         match key.code {
             KeyCode::Char('w') | KeyCode::Up => {
                 self.scroll = self.scroll.saturating_sub(1);
+                self.at_bottom = false;
                 Action::Handled
             }
             KeyCode::Char('s') | KeyCode::Down => {
                 self.scroll = self.scroll.saturating_add(1);
+                self.at_bottom = self.scroll >= self.tail_scroll();
                 Action::Handled
             }
             KeyCode::PageUp => {
                 self.scroll = self.scroll.saturating_sub(20);
+                self.at_bottom = false;
                 Action::Handled
             }
             KeyCode::PageDown => {
                 self.scroll = self.scroll.saturating_add(20);
+                self.at_bottom = self.scroll >= self.tail_scroll();
                 Action::Handled
             }
             KeyCode::Char('e') => {
                 self.errors_only = !self.errors_only;
+                self.at_bottom = true;
                 Action::Refresh
             }
             _ => Action::Ignored,

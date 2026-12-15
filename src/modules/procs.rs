@@ -78,7 +78,13 @@ impl Module for Procs {
             },
             KeyCode::Char('n') => {
                 let (label, template) = platform::renice(&pid);
-                Action::Prompt { label, template, interactive: false, show: true }
+                Action::Prompt {
+                    label,
+                    template,
+                    interactive: false,
+                    show: true,
+                    validate: platform::WIN.then_some(platform::is_valid_win_priority),
+                }
             }
             _ => Action::Ignored,
         }

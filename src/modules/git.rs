@@ -54,7 +54,7 @@ fn status_color(line: &str) -> Color {
 
 /// `git status --porcelain` line → (staged, path).
 pub fn parse_porcelain(line: &str) -> Option<(bool, String)> {
-    if line.len() < 4 {
+    if line.len() < 4 || !line.is_char_boundary(3) {
         return None;
     }
     let x = line.chars().next()?;
@@ -78,7 +78,13 @@ impl GitMod {
 
     fn git(&self, args: &[&str]) -> Vec<String> {
         let repo = self.repo.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let mut v = vec!["git".to_string(), "-C".to_string(), repo];
+        let mut v = vec![
+            "git".to_string(),
+            "-C".to_string(),
+            repo,
+            "-c".to_string(),
+            "core.quotePath=false".to_string(),
+        ];
         v.extend(args.iter().map(|s| s.to_string()));
         v
     }
@@ -153,6 +159,7 @@ impl Module for GitMod {
                 .map(|o| o.lines().map(|l| (l.to_string(), String::new(), None)).collect()),
             _ => run_cmd(&self.git(&["branch", "-a"])).map(|o| {
                 o.lines()
+                    .filter(|l| !l.contains(" -> "))
                     .map(|l| {
                         let name = l.trim_start_matches("* ").trim().to_string();
                         (l.to_string(), name, None)
@@ -216,6 +223,7 @@ impl Module for GitMod {
                 template: self.git(&["commit", "-m", "{}"]),
                 interactive: false,
                 show: true,
+                validate: None,
             },
             KeyCode::Char(' ') if self.view == 0 => {
                 // stage/unstage the selected file based on its actual state
@@ -248,7 +256,8 @@ impl Module for GitMod {
                     // With delta installed, full-screen diff with color and a pager.
                     if has_bin("delta") {
                         let repo = self.repo.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                        return Action::Interactive(platform::diff_delta(&repo, &path));
+                        let (producer, consumer) = platform::diff_delta(&repo, &path);
+                        return Action::InteractivePipe { producer, consumer };
                     }
                     let diff = run_cmd(&self.git(&["diff", "HEAD", "--", &path]))
                         .unwrap_or_else(|e| e.to_string());
@@ -259,6 +268,9 @@ impl Module for GitMod {
                         return Action::Handled;
                     };
                     let name = name.trim_start_matches("remotes/origin/").to_string();
+                    if name.starts_with('-') || name.starts_with('(') {
+                        return Action::Handled;
+                    }
                     Action::Run { cmd: self.git(&["checkout", &name]), confirm: None, show: true }
                 }
                 _ => Action::Handled,

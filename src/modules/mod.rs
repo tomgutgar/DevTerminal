@@ -33,12 +33,18 @@ pub enum Action {
     },
     /// Suspend the TUI and run full-screen (ssh, yazi, btop...).
     Interactive(Vec<String>),
+    /// Suspend the TUI and pipe `producer` stdout directly into `consumer` stdin without a shell.
+    InteractivePipe {
+        producer: Vec<String>,
+        consumer: Vec<String>,
+    },
     /// Ask the user for text; "{}" in the template is replaced with the input.
     Prompt {
         label: String,
         template: Vec<String>,
         interactive: bool,
         show: bool,
+        validate: Option<fn(&str) -> bool>,
     },
     /// Display text in a scrollable pane.
     Show { title: String, text: String },

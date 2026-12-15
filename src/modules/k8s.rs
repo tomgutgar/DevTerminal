@@ -168,6 +168,7 @@ impl Module for K8s {
                 },
                 interactive: false,
                 show: true,
+                validate: None,
             },
             KeyCode::Char('k') => Action::Run {
                 cmd: self.kubectl(&id, &["delete", self.resource()]),

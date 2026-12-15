@@ -36,6 +36,7 @@ pub fn centered(area: Rect, pct_x: u16, pct_y: u16) -> Rect {
 struct Row {
     line: Line<'static>,
     text: String,
+    text_lower: String,
     id: String,
 }
 
@@ -63,7 +64,10 @@ impl ListView {
     pub fn set_items(&mut self, items: Vec<(String, String)>) {
         self.items = items
             .into_iter()
-            .map(|(t, id)| Row { line: Line::raw(t.clone()), text: t, id })
+            .map(|(t, id)| {
+                let text_lower = t.to_lowercase();
+                Row { line: Line::raw(t.clone()), text: t, text_lower, id }
+            })
             .collect();
         self.clamp();
     }
@@ -77,7 +81,8 @@ impl ListView {
                     Some(c) => Line::styled(t.clone(), Style::default().fg(c)),
                     None => Line::raw(t.clone()),
                 };
-                Row { line, text: t, id }
+                let text_lower = t.to_lowercase();
+                Row { line, text: t, text_lower, id }
             })
             .collect();
         self.clamp();
@@ -89,7 +94,8 @@ impl ListView {
             .into_iter()
             .map(|(line, id)| {
                 let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-                Row { line, text, id }
+                let text_lower = text.to_lowercase();
+                Row { line, text, text_lower, id }
             })
             .collect();
         self.clamp();
@@ -99,7 +105,7 @@ impl ListView {
         let f = self.filter.to_lowercase();
         self.items
             .iter()
-            .filter(|r| f.is_empty() || r.text.to_lowercase().contains(&f))
+            .filter(|r| f.is_empty() || r.text_lower.contains(&f))
             .collect()
     }
 

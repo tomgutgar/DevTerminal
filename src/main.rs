@@ -19,7 +19,7 @@ use ratatui::crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Tabs, Wrap};
@@ -32,6 +32,7 @@ use ui::{block, block_c, centered};
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Clickable area recorded while drawing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Hit {
     Tab(usize),
     /// Does the same as that key.
@@ -40,7 +41,14 @@ enum Hit {
 
 enum Overlay {
     Confirm { msg: String, cmd: Vec<String>, show: bool },
-    Prompt { label: String, template: Vec<String>, interactive: bool, show: bool, input: String },
+    Prompt {
+        label: String,
+        template: Vec<String>,
+        interactive: bool,
+        show: bool,
+        validate: Option<fn(&str) -> bool>,
+        input: String,
+    },
     Pane { title: String, text: String, scroll: u16 },
 }
 
@@ -213,28 +221,39 @@ impl App {
     fn handle_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> bool {
         self.notice = None;
         if self.overlay.is_some() {
+            self.last_click = None;
             self.overlay_key(key, terminal);
             return false;
         }
         match self.modules[self.active].on_key(key) {
             Action::Ignored => return self.global_key(key),
             Action::Handled => {}
-            Action::Refresh => self.pending_refresh = true,
+            Action::Refresh => {
+                self.last_click = None;
+                self.pending_refresh = true;
+            }
             Action::Run { cmd, confirm: Some(msg), show } => {
+                self.last_click = None;
                 self.overlay = Some(Overlay::Confirm { msg, cmd, show });
             }
             Action::Run { cmd, confirm: None, show } => self.exec(&cmd, show),
             Action::Interactive(cmd) => self.run_interactive(terminal, &cmd),
-            Action::Prompt { label, template, interactive, show } => {
+            Action::InteractivePipe { producer, consumer } => {
+                self.run_interactive_pipe(terminal, &producer, &consumer);
+            }
+            Action::Prompt { label, template, interactive, show, validate } => {
+                self.last_click = None;
                 self.overlay = Some(Overlay::Prompt {
                     label,
                     template,
                     interactive,
                     show,
+                    validate,
                     input: String::new(),
                 });
             }
             Action::Show { title, text } => {
+                self.last_click = None;
                 self.overlay = Some(Overlay::Pane { title, text, scroll: 0 });
             }
         }
@@ -246,7 +265,6 @@ impl App {
     fn mouse(&mut self, m: MouseEvent, terminal: &mut DefaultTerminal) -> bool {
         let key = KeyEvent::from;
         let (x, y) = (m.column, m.row);
-        let inside = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let code = if m.kind == MouseEventKind::ScrollUp { KeyCode::Up } else { KeyCode::Down };
@@ -255,11 +273,13 @@ impl App {
                 (0..n).any(|_| self.handle_key(key(code), terminal))
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(i) = self.hits.iter().position(|(r, _)| inside(r)) {
-                    return match self.hits[i].1 {
+                let has_overlay = self.overlay.is_some();
+                if let Some(hit) = click_hit(&self.hits, has_overlay, x, y) {
+                    return match hit {
                         Hit::Tab(t) => {
                             if t != self.active {
                                 self.active = t;
+                                self.last_click = None;
                                 self.pending_refresh = true;
                             }
                             false
@@ -267,8 +287,9 @@ impl App {
                         Hit::Key(code) => self.handle_key(key(code), terminal),
                     };
                 }
-                if self.overlay.is_some() {
-                    if !inside(&self.overlay_area) {
+                if has_overlay {
+                    self.last_click = None;
+                    if !point_in_rect(self.overlay_area, x, y) {
                         self.handle_key(key(KeyCode::Esc), terminal);
                     }
                     return false;
@@ -321,6 +342,7 @@ impl App {
         }
         if self.active != prev {
             // New module on screen instantly; its data arrives right after.
+            self.last_click = None;
             self.pending_refresh = true;
         }
         false
@@ -330,13 +352,13 @@ impl App {
         let Some(ov) = self.overlay.take() else { return };
         match ov {
             Overlay::Pane { title, text, scroll } => {
-                let max = text.lines().count() as u16;
+                let max = text.lines().count().min(u16::MAX as usize) as u16;
                 let s = match key.code {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('a') | KeyCode::Enter => return,
                     KeyCode::Char('w') | KeyCode::Up => scroll.saturating_sub(1),
-                    KeyCode::Char('s') | KeyCode::Down => (scroll + 1).min(max),
+                    KeyCode::Char('s') | KeyCode::Down => scroll.saturating_add(1).min(max),
                     KeyCode::PageUp => scroll.saturating_sub(20),
-                    KeyCode::PageDown => (scroll + 20).min(max),
+                    KeyCode::PageDown => scroll.saturating_add(20).min(max),
                     _ => scroll,
                 };
                 self.overlay = Some(Overlay::Pane { title, text, scroll: s });
@@ -346,14 +368,25 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {}
                 _ => self.overlay = Some(Overlay::Confirm { msg, cmd, show }),
             },
-            Overlay::Prompt { label, template, interactive, show, mut input } => match key.code {
+            Overlay::Prompt { label, template, interactive, show, validate, mut input } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
-                    if input.is_empty() {
+                    let trimmed = input.trim();
+                    if trimmed.is_empty() {
                         return;
                     }
+                    if let Some(check) = validate {
+                        if !check(trimmed) {
+                            self.overlay = Some(Overlay::Pane {
+                                title: i18n::text("Invalid input", "Entrada no válida").into(),
+                                text: format!("{label}: {trimmed}"),
+                                scroll: 0,
+                            });
+                            return;
+                        }
+                    }
                     let cmd: Vec<String> =
-                        template.iter().map(|a| a.replace("{}", &input)).collect();
+                        template.iter().map(|a| a.replace("{}", trimmed)).collect();
                     if interactive {
                         self.run_interactive(terminal, &cmd);
                     } else {
@@ -362,13 +395,13 @@ impl App {
                 }
                 KeyCode::Backspace => {
                     input.pop();
-                    self.overlay = Some(Overlay::Prompt { label, template, interactive, show, input });
+                    self.overlay = Some(Overlay::Prompt { label, template, interactive, show, validate, input });
                 }
                 KeyCode::Char(c) => {
                     input.push(c);
-                    self.overlay = Some(Overlay::Prompt { label, template, interactive, show, input });
+                    self.overlay = Some(Overlay::Prompt { label, template, interactive, show, validate, input });
                 }
-                _ => self.overlay = Some(Overlay::Prompt { label, template, interactive, show, input }),
+                _ => self.overlay = Some(Overlay::Prompt { label, template, interactive, show, validate, input }),
             },
         }
     }
@@ -415,6 +448,45 @@ impl App {
             self.overlay = Some(Overlay::Pane {
                 title: i18n::text("Error", "Error").into(),
                 text: format!("{}: {e}", cmd[0]),
+                scroll: 0,
+            });
+        }
+        self.refresh_active();
+    }
+
+    /// Suspends the TUI and pipes `producer` stdout directly into `consumer` stdin without a shell.
+    fn run_interactive_pipe(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        producer: &[String],
+        consumer: &[String],
+    ) {
+        if producer.is_empty() || consumer.is_empty() {
+            return;
+        }
+        mouse_capture(false);
+        ratatui::restore();
+        let res: Result<()> = (|| {
+            let mut prod = Command::new(runner::program(&producer[0]))
+                .args(&producer[1..])
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let stdout = prod.stdout.take().expect("piped stdout");
+            let mut cons = Command::new(runner::program(&consumer[0]))
+                .args(&consumer[1..])
+                .stdin(Stdio::from(stdout))
+                .spawn()?;
+            let _ = cons.wait()?;
+            let _ = prod.wait()?;
+            Ok(())
+        })();
+        *terminal = ratatui::init();
+        mouse_capture(true);
+        let _ = terminal.clear();
+        if let Err(e) = res {
+            self.overlay = Some(Overlay::Pane {
+                title: i18n::text("Error", "Error").into(),
+                text: format!("{} | {}: {e}", producer[0], consumer[0]),
                 scroll: 0,
             });
         }
@@ -487,9 +559,9 @@ impl App {
             Some(_) => centered(f.area(), 60, 25),
             None => Rect::default(),
         };
+        let area = self.overlay_area;
         match &self.overlay {
             Some(Overlay::Pane { title, text, scroll }) => {
-                let area = centered(f.area(), 90, 85);
                 f.render_widget(Clear, area);
                 f.render_widget(
                     Paragraph::new(text.as_str())
@@ -503,41 +575,64 @@ impl App {
                 );
             }
             Some(Overlay::Confirm { msg, .. }) => {
-                let area = centered(f.area(), 60, 25);
-                // The last line is two clickable buttons.
+                // Dedicated bottom row for clickable buttons so wrapping never shifts hitboxes.
                 let (yes, no) = (
                     i18n::text("[ Enter/y confirm ]", "[ Enter/y confirmar ]"),
                     i18n::text("[ Esc/n cancel ]", "[ Esc/n cancelar ]"),
                 );
-                let p = Paragraph::new(format!("{msg}\n\n{yes}  {no}"))
-                    .block(block(i18n::text("Confirm", "Confirmar")))
-                    .wrap(Wrap { trim: false });
-                let y = area.y + p.line_count(area.width.saturating_sub(2)).saturating_sub(2) as u16;
-                if y + 1 < area.y + area.height {
-                    let (w_yes, w_no) = (yes.chars().count() as u16, no.chars().count() as u16);
-                    self.hits.push((Rect::new(area.x + 1, y, w_yes, 1), Hit::Key(KeyCode::Enter)));
-                    self.hits
-                        .push((Rect::new(area.x + 1 + w_yes + 2, y, w_no, 1), Hit::Key(KeyCode::Esc)));
-                }
                 f.render_widget(Clear, area);
-                f.render_widget(p, area);
+                f.render_widget(block(i18n::text("Confirm", "Confirmar")), area);
+                let inner = area.inner(Margin::new(1, 1));
+                let [msg_area, btn_area] =
+                    Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+                f.render_widget(
+                    Paragraph::new(msg.as_str()).wrap(Wrap { trim: false }),
+                    msg_area,
+                );
+                f.render_widget(Paragraph::new(format!("{yes}  {no}")), btn_area);
+                if btn_area.height > 0 {
+                    let w_yes = Line::from(yes).width() as u16;
+                    let w_no = Line::from(no).width() as u16;
+                    self.hits.push((
+                        Rect::new(btn_area.x, btn_area.y, w_yes.min(btn_area.width), 1),
+                        Hit::Key(KeyCode::Enter),
+                    ));
+                    let no_x = btn_area.x.saturating_add(w_yes).saturating_add(2);
+                    if no_x < btn_area.x.saturating_add(btn_area.width) {
+                        let avail = btn_area.x.saturating_add(btn_area.width) - no_x;
+                        self.hits.push((
+                            Rect::new(no_x, btn_area.y, w_no.min(avail), 1),
+                            Hit::Key(KeyCode::Esc),
+                        ));
+                    }
+                }
             }
             Some(Overlay::Prompt { label, input, .. }) => {
-                let area = centered(f.area(), 60, 25);
                 f.render_widget(Clear, area);
                 f.render_widget(
                     Paragraph::new(format!(
                         "{label}\n\n> {input}▏\n\n{}",
                         i18n::text("Enter accept · Esc cancel", "Enter aceptar · Esc cancelar")
                     ))
-                        .block(block(i18n::text("Input", "Entrada")))
-                        .wrap(Wrap { trim: false }),
+                    .block(block(i18n::text("Input", "Entrada")))
+                    .wrap(Wrap { trim: false }),
                     area,
                 );
             }
             None => {}
         }
     }
+}
+
+fn point_in_rect(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x.saturating_add(r.width) && y >= r.y && y < r.y.saturating_add(r.height)
+}
+
+/// Resolves a click against recorded hits. Tab hits are ignored while an overlay is open.
+fn click_hit(hits: &[(Rect, Hit)], has_overlay: bool, x: u16, y: u16) -> Option<Hit> {
+    hits.iter()
+        .find(|(r, h)| (!has_overlay || !matches!(h, Hit::Tab(_))) && point_in_rect(*r, x, y))
+        .map(|(_, h)| *h)
 }
 
 /// Where `Tabs` draws each title inside a bordered header: " title " plus a 1-wide divider.
@@ -556,9 +651,12 @@ fn tab_rects(area: Rect, titles: &[Line]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer;
+    use ratatui::crossterm::event::KeyCode;
     use ratatui::layout::Rect;
     use ratatui::text::Line;
     use ratatui::widgets::{Block, Borders, Tabs, Widget};
+
+    use super::{click_hit, Hit};
 
     /// The clickable areas land exactly on what Tabs draws.
     #[test]
@@ -571,5 +669,16 @@ mod tests {
             let shown: String = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].symbol().to_string()).collect();
             assert_eq!(shown, format!(" {} ", t));
         }
+    }
+
+    #[test]
+    fn overlay_blocks_tab_clicks_but_allows_buttons() {
+        let hits = vec![
+            (Rect::new(1, 1, 10, 1), Hit::Tab(1)),
+            (Rect::new(10, 10, 15, 1), Hit::Key(KeyCode::Enter)),
+        ];
+        assert_eq!(click_hit(&hits, false, 3, 1), Some(Hit::Tab(1)));
+        assert_eq!(click_hit(&hits, true, 3, 1), None);
+        assert_eq!(click_hit(&hits, true, 12, 10), Some(Hit::Key(KeyCode::Enter)));
     }
 }

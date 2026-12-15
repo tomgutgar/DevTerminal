@@ -28,15 +28,16 @@ fn d(args: &[&str]) -> Vec<String> {
     v
 }
 
-/// `docker compose ls --all` line → (project, status, compose file).
+/// `docker compose ls --all --format "{{.Name}}\t{{.Status}}\t{{.ConfigFiles}}"` line
+/// → (project, status, compose file).
 /// ponytail: if there are several files (comma-separated) the first one is used.
 pub fn parse_compose_line(line: &str) -> Option<(String, String, String)> {
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() < 3 || cols[0] == "NAME" {
+    let cols: Vec<&str> = line.split('\t').collect();
+    if cols.len() < 3 || cols[0].trim().is_empty() || cols[0] == "NAME" {
         return None;
     }
-    let file = cols[2].split(',').next().unwrap_or("").to_string();
-    Some((cols[0].to_string(), cols[1].to_string(), file))
+    let file = cols[2].trim().split(',').next().unwrap_or("").trim().to_string();
+    Some((cols[0].trim().to_string(), cols[1].trim().to_string(), file))
 }
 
 impl Module for Docker {
@@ -54,7 +55,13 @@ impl Module for Docker {
             return;
         }
         if self.view == 4 {
-            let rows: Vec<_> = run_cmd(&d(&["compose", "ls", "--all"]))
+            let rows: Vec<_> = run_cmd(&d(&[
+                "compose",
+                "ls",
+                "--all",
+                "--format",
+                "{{.Name}}\t{{.Status}}\t{{.ConfigFiles}}",
+            ]))
                 .map(|o| {
                     o.lines()
                         .filter_map(parse_compose_line)
@@ -219,14 +226,18 @@ mod tests {
 
     #[test]
     fn parses_compose_ls() {
-        assert_eq!(parse_compose_line("NAME  STATUS  CONFIG FILES"), None);
+        assert_eq!(parse_compose_line("NAME\tSTATUS\tCONFIG FILES"), None);
         assert_eq!(
-            parse_compose_line("myapp    running(3)    /home/x/compose.yaml"),
+            parse_compose_line("myapp\trunning(3)\t/home/x/compose.yaml"),
             Some(("myapp".into(), "running(3)".into(), "/home/x/compose.yaml".into()))
         );
         assert_eq!(
-            parse_compose_line("other  exited(1)  /a/docker-compose.yml,/a/override.yml"),
+            parse_compose_line("other\texited(1)\t/a/docker-compose.yml,/a/override.yml"),
             Some(("other".into(), "exited(1)".into(), "/a/docker-compose.yml".into()))
+        );
+        assert_eq!(
+            parse_compose_line("win\trunning(1)\tC:\\Users\\My Name\\compose.yml"),
+            Some(("win".into(), "running(1)".into(), "C:\\Users\\My Name\\compose.yml".into()))
         );
     }
 }

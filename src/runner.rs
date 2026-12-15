@@ -56,7 +56,7 @@ pub fn has_bin(name: &str) -> bool {
 
 fn find_bin(name: &str) -> Option<PathBuf> {
     static CACHE: Mutex<Option<HashMap<String, Option<PathBuf>>>> = Mutex::new(None);
-    let mut guard = CACHE.lock().unwrap();
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = guard.get_or_insert_with(HashMap::new);
     if let Some(hit) = cache.get(name) {
         return hit.clone();
@@ -64,6 +64,19 @@ fn find_bin(name: &str) -> Option<PathBuf> {
     let found = lookup(name);
     cache.insert(name.to_string(), found.clone());
     found
+}
+
+#[cfg(unix)]
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &std::path::Path) -> bool {
+    path.is_file()
 }
 
 fn lookup(name: &str) -> Option<PathBuf> {
@@ -84,7 +97,7 @@ fn lookup(name: &str) -> Option<PathBuf> {
         // ships shell scripts (ssh-copy-id, notepad) in usr/bin that
         // CreateProcess cannot launch.
         let base = dir.join(name);
-        if !platform::WIN && base.is_file() {
+        if !platform::WIN && is_executable(&base) {
             return Some(base);
         }
         for e in &exts {
@@ -103,12 +116,14 @@ pub fn copy_clip(text: &str) -> Result<()> {
     // pids, URLs and ASCII paths. Set-Clipboard if UTF-8 is ever needed.
     let cmd: &[&str] = if platform::WIN {
         &["clip"]
-    } else if has_bin("wl-copy") {
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() && has_bin("wl-copy") {
         &["wl-copy"]
     } else if has_bin("xclip") {
         &["xclip", "-selection", "clipboard"]
     } else if has_bin("xsel") {
         &["xsel", "-ib"]
+    } else if has_bin("wl-copy") {
+        &["wl-copy"]
     } else {
         bail!("{}", crate::i18n::text(
             "no clipboard tool (install wl-clipboard or xclip)",

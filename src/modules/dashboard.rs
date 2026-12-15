@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Gauge, Paragraph};
 use ratatui::Frame;
-use sysinfo::{Disks, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
 use super::{Action, Module};
 use crate::i18n;
@@ -29,7 +29,11 @@ pub struct Dashboard {
 impl Dashboard {
     pub fn new() -> Self {
         Self {
-            sys: System::new_all(),
+            sys: System::new_with_specifics(
+                RefreshKind::new()
+                    .with_cpu(CpuRefreshKind::everything())
+                    .with_memory(MemoryRefreshKind::everything()),
+            ),
             cpu: 0.0,
             mem: (0, 1),
             swap: (0, 1),
@@ -107,7 +111,7 @@ impl Module for Dashboard {
             .filter(|d| seen.insert((d.name().to_owned(), d.total_space())))
             .map(|d| {
                 let total = d.total_space();
-                let used = total - d.available_space();
+                let used = total.saturating_sub(d.available_space());
                 (d.mount_point().display().to_string(), gib(used), gib(total))
             })
             .collect();
@@ -142,6 +146,7 @@ impl Module for Dashboard {
         } else {
             i18n::text("not installed", "no instalado").into()
         };
+        let up = System::uptime();
         self.info = vec![
             (
                 i18n::text("Host", "Equipo"),
@@ -155,7 +160,7 @@ impl Module for Dashboard {
             (i18n::text("Kernel", "Kernel"), System::kernel_version().unwrap_or_default()),
             (
                 i18n::text("Uptime", "Tiempo activo"),
-                format!("{} h {} min", System::uptime() / 3600, System::uptime() % 3600 / 60),
+                format!("{} h {} min", up / 3600, up % 3600 / 60),
             ),
             (i18n::text("Load", "Carga"), load_txt),
             ("Docker", docker),

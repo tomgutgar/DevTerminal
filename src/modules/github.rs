@@ -49,6 +49,28 @@ impl GitHub {
     }
 }
 
+/// Parses one tab-separated line from `gh <kind> list` into `(display, id)`.
+/// For `gh run list` (view 3), the run ID is in the 7th column (`STATUS\tCONCLUSION\tTITLE\tWORKFLOW\tBRANCH\tEVENT\tID\t...`).
+fn parse_gh_line(view: usize, line: &str) -> (String, String) {
+    let id = if view == 3 {
+        let cols: Vec<&str> = line.split('\t').collect();
+        cols.get(6)
+            .copied()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                cols.iter()
+                    .copied()
+                    .find(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    } else {
+        line.split('\t').next().unwrap_or("").trim().to_string()
+    };
+    (line.replace('\t', "  "), id)
+}
+
 impl Module for GitHub {
     fn list(&mut self) -> Option<&mut ListView> {
         Some(&mut self.list)
@@ -71,14 +93,11 @@ impl Module for GitHub {
         };
         match run_cmd(&cmd) {
             Ok(o) => {
+                let view = self.view;
                 let rows: Vec<_> = o
                     .lines()
                     .filter(|l| !l.trim().is_empty())
-                    .map(|l| {
-                        // gh separates columns with tabs; the first (or the number) is the id
-                        let id = l.split('\t').next().unwrap_or("").trim().to_string();
-                        (l.replace('\t', "  "), id)
-                    })
+                    .map(|l| parse_gh_line(view, l))
                     .collect();
                 if rows.is_empty() {
                     self.list.set_items(vec![(i18n::text("No results", "Sin resultados").into(), String::new())]);
@@ -180,5 +199,26 @@ impl Module for GitHub {
 
     fn clip(&self) -> Option<String> {
         self.list.clip()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_gh_line;
+
+    #[test]
+    fn parses_gh_run_list_id() {
+        let line = "completed\tsuccess\tfix mouse\tCI\tfeat/mouse\tpush\t1234567890\t1m12s\t2m ago";
+        let (_, id) = parse_gh_line(3, line);
+        assert_eq!(id, "1234567890");
+
+        // In-progress run has an empty conclusion column.
+        let running = "in_progress\t\tbuild\tCI\tmain\tpush\t987654321\t10s\tnow";
+        let (_, id) = parse_gh_line(3, running);
+        assert_eq!(id, "987654321");
+
+        // Repos / Issues / PRs still use column 0.
+        let (_, repo) = parse_gh_line(0, "tomgutgar/DevTerminal\tTerminal Workspace Manager\tpublic");
+        assert_eq!(repo, "tomgutgar/DevTerminal");
     }
 }

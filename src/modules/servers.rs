@@ -61,13 +61,14 @@ pub struct Servers {
     sys: System,
 }
 
-/// Hosts from ~/.ssh/config (ignores wildcard patterns).
+/// Hosts from ~/.ssh/config (ignores wildcard patterns and inline comments).
 pub fn parse_ssh_config(text: &str) -> Vec<String> {
     let mut hosts = Vec::new();
     for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Host ").or_else(|| line.strip_prefix("host ")) {
-            for h in rest.split_whitespace() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let mut parts = line.split_whitespace();
+        if parts.next().is_some_and(|k| k.eq_ignore_ascii_case("host")) {
+            for h in parts {
                 if !h.contains('*') && !h.contains('?') && !h.contains('!') {
                     hosts.push(h.to_string());
                 }
@@ -157,9 +158,8 @@ impl Servers {
         let rows: Vec<(Line<'static>, String)> = match out {
             Ok(o) => o
                 .into_iter()
-                .filter(|(_, port, _, pid, _)| {
-                    !pid.is_empty()
-                        && (show_all || port.parse::<u16>().map(is_dev_port).unwrap_or(false))
+                .filter(|(_, port, _, _, _)| {
+                    show_all || port.parse::<u16>().map(is_dev_port).unwrap_or(false)
                 })
                 .map(|(host, port, name, pid, exposed)| {
                     let url = format!("http://{host}:{port}");
@@ -169,8 +169,13 @@ impl Servers {
                             Style::default().fg(p.cyan).add_modifier(Modifier::UNDERLINED),
                         ),
                         Span::styled(format!(" {name}"), Style::default().fg(p.green)),
-                        Span::styled(format!("  pid {pid}"), Style::default().fg(Color::DarkGray)),
                     ];
+                    if !pid.is_empty() {
+                        spans.push(Span::styled(
+                            format!("  pid {pid}"),
+                            Style::default().fg(Color::DarkGray),
+                        ));
+                    }
                     if exposed {
                         spans.push(Span::styled(
                             i18n::text("  ⚠ exposed to the network", "  ⚠ expuesto a la red"),
@@ -378,21 +383,24 @@ impl Module for Servers {
                         template: if platform::WIN {
                             vec!["ping".into(), "-t".into(), "{}".into()]
                         } else {
-                            vec!["ping".into(), "{}".into()]
+                            vec!["ping".into(), "--".into(), "{}".into()]
                         },
                         interactive: true,
                         show: false,
+                        validate: None,
                     }
                 }
                 KeyCode::Char('t') => {
                     return Action::Prompt {
                         label: i18n::text("Host to traceroute", "Equipo para la traza de ruta").into(),
-                        template: vec![
-                            if platform::WIN { "tracert".to_string() } else { "traceroute".to_string() },
-                            "{}".into(),
-                        ],
+                        template: if platform::WIN {
+                            vec!["tracert".into(), "{}".into()]
+                        } else {
+                            vec!["traceroute".into(), "--".into(), "{}".into()]
+                        },
                         interactive: true,
                         show: false,
+                        validate: None,
                     }
                 }
                 _ => {}
@@ -403,7 +411,10 @@ impl Module for Servers {
         };
         match (self.view, key.code) {
             (0, KeyCode::Char('k')) => {
-                let pid = id.split('\t').next().unwrap_or(&id).to_string();
+                let pid = id.split('\t').next().unwrap_or("").to_string();
+                if pid.is_empty() {
+                    return Action::Handled;
+                }
                 Action::Run {
                     cmd: platform::kill(&pid, false),
                     confirm: Some(if i18n::es() { format!("¿Finalizar el proceso con PID {pid}?") } else { format!("Kill the process with pid {pid}?") }),
@@ -492,8 +503,8 @@ mod tests {
 
     #[test]
     fn parses_hosts() {
-        let cfg = "Host vps\n  HostName 1.2.3.4\nHost *\n  User root\nHost pi nas\n";
-        assert_eq!(parse_ssh_config(cfg), vec!["vps", "pi", "nas"]);
+        let cfg = "Host vps\n  HostName 1.2.3.4\nHost *\n  User root\nHost pi nas # home lab\nHOST\tstaging\n";
+        assert_eq!(parse_ssh_config(cfg), vec!["vps", "pi", "nas", "staging"]);
     }
 
     #[test]

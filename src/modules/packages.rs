@@ -42,9 +42,9 @@ const PMS: &[Pm] = &[
         sudo: false, // AUR helpers ask for sudo themselves when needed
         updates: &[&["checkupdates"], &["pacman", "-Qu"]],
         upgrade: &["paru", "-Syu"],
-        search: &["paru", "-Ss", "{}"],
-        install: &["paru", "-S", "{}"],
-        remove: &["paru", "-Rns", "{}"],
+        search: &["paru", "-Ss", "--", "{}"],
+        install: &["paru", "-S", "--", "{}"],
+        remove: &["paru", "-Rns", "--", "{}"],
         clean: &["paru", "-Sc"],
         table: false,
         min_cols: 0,
@@ -55,9 +55,9 @@ const PMS: &[Pm] = &[
         sudo: false,
         updates: &[&["checkupdates"], &["pacman", "-Qu"]],
         upgrade: &["yay", "-Syu"],
-        search: &["yay", "-Ss", "{}"],
-        install: &["yay", "-S", "{}"],
-        remove: &["yay", "-Rns", "{}"],
+        search: &["yay", "-Ss", "--", "{}"],
+        install: &["yay", "-S", "--", "{}"],
+        remove: &["yay", "-Rns", "--", "{}"],
         clean: &["yay", "-Sc"],
         table: false,
         min_cols: 0,
@@ -68,9 +68,9 @@ const PMS: &[Pm] = &[
         sudo: true,
         updates: &[&["checkupdates"], &["pacman", "-Qu"]],
         upgrade: &["pacman", "-Syu"],
-        search: &["pacman", "-Ss", "{}"],
-        install: &["pacman", "-S", "{}"],
-        remove: &["pacman", "-Rns", "{}"],
+        search: &["pacman", "-Ss", "--", "{}"],
+        install: &["pacman", "-S", "--", "{}"],
+        remove: &["pacman", "-Rns", "--", "{}"],
         clean: &["pacman", "-Sc"],
         table: false,
         min_cols: 0,
@@ -82,9 +82,9 @@ const PMS: &[Pm] = &[
         // `apt list --upgradable` reads the already-downloaded index: no root.
         updates: &[&["apt", "list", "--upgradable"]],
         upgrade: &["apt", "upgrade"],
-        search: &["apt", "search", "{}"],
-        install: &["apt", "install", "{}"],
-        remove: &["apt", "remove", "--purge", "{}"],
+        search: &["apt", "search", "--", "{}"],
+        install: &["apt", "install", "--", "{}"],
+        remove: &["apt", "remove", "--purge", "--", "{}"],
         clean: &["apt", "autoremove", "--purge"],
         table: false,
         min_cols: 0,
@@ -96,9 +96,9 @@ const PMS: &[Pm] = &[
         // dnf check-update exits 100 exactly when there are updates: run_out.
         updates: &[&["dnf", "check-update"]],
         upgrade: &["dnf", "upgrade"],
-        search: &["dnf", "search", "{}"],
-        install: &["dnf", "install", "{}"],
-        remove: &["dnf", "remove", "{}"],
+        search: &["dnf", "search", "--", "{}"],
+        install: &["dnf", "install", "--", "{}"],
+        remove: &["dnf", "remove", "--", "{}"],
         clean: &["dnf", "clean", "all"],
         table: false,
         min_cols: 0,
@@ -109,9 +109,9 @@ const PMS: &[Pm] = &[
         sudo: true,
         updates: &[&["zypper", "--no-refresh", "list-updates"]],
         upgrade: &["zypper", "update"],
-        search: &["zypper", "search", "{}"],
-        install: &["zypper", "install", "{}"],
-        remove: &["zypper", "remove", "{}"],
+        search: &["zypper", "search", "--", "{}"],
+        install: &["zypper", "install", "--", "{}"],
+        remove: &["zypper", "remove", "--", "{}"],
         clean: &["zypper", "clean"],
         table: true,
         min_cols: 4,
@@ -122,9 +122,9 @@ const PMS: &[Pm] = &[
         sudo: true,
         updates: &[&["apk", "list", "-u"]],
         upgrade: &["apk", "upgrade"],
-        search: &["apk", "search", "{}"],
-        install: &["apk", "add", "{}"],
-        remove: &["apk", "del", "{}"],
+        search: &["apk", "search", "--", "{}"],
+        install: &["apk", "add", "--", "{}"],
+        remove: &["apk", "del", "--", "{}"],
         clean: &["apk", "cache", "clean"],
         table: false,
         min_cols: 0,
@@ -252,19 +252,38 @@ impl Module for Packages {
             )]);
             return;
         };
-        let rows = pm
-            .updates
-            .iter()
-            .filter(|c| has_bin(c[0]))
-            .find_map(|c| {
-                let cmd: Vec<String> = c.iter().map(|s| s.to_string()).collect();
-                run_out(&cmd).ok().map(|o| clean(pm, &o))
-            })
-            .unwrap_or_default();
-        if rows.is_empty() {
-            self.list.set_items(vec![(i18n::text("System up to date ✓", "Sistema actualizado ✓").into(), String::new())]);
-        } else {
-            self.list.set_items(rows);
+        let mut last_err: Option<anyhow::Error> = None;
+        let mut result: Option<Vec<(String, String)>> = None;
+        for c in pm.updates.iter().filter(|c| has_bin(c[0])) {
+            let cmd: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            match run_out(&cmd) {
+                Ok(o) => {
+                    result = Some(clean(pm, &o));
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        match result {
+            Some(rows) if rows.is_empty() => {
+                self.list.set_items(vec![(
+                    i18n::text("System up to date ✓", "Sistema actualizado ✓").into(),
+                    String::new(),
+                )]);
+            }
+            Some(rows) => self.list.set_items(rows),
+            None => {
+                let msg = last_err
+                    .map(|e| format!("Error: {e}"))
+                    .unwrap_or_else(|| {
+                        i18n::text(
+                            "Could not query updates",
+                            "No se pudieron consultar las actualizaciones",
+                        )
+                        .into()
+                    });
+                self.list.set_items(vec![(msg, String::new())]);
+            }
         }
     }
 
@@ -297,12 +316,14 @@ impl Module for Packages {
                 template: pm.search.iter().map(|s| s.to_string()).collect(),
                 interactive: false,
                 show: true,
+                validate: None,
             },
             KeyCode::Char('i') => Action::Prompt {
                 label: i18n::text("Package to install", "Paquete que instalar").into(),
                 template: self.cmd(pm.install),
                 interactive: true,
                 show: false,
+                validate: None,
             },
             KeyCode::Char('x') => Action::Prompt {
                 label: i18n::text("Package to remove", "Paquete que eliminar").into(),
@@ -310,6 +331,7 @@ impl Module for Packages {
                 template: self.cmd(pm.remove),
                 interactive: true,
                 show: false,
+                validate: None,
             },
             KeyCode::Char('l') if !pm.clean.is_empty() => Action::Interactive(self.cmd(pm.clean)),
             _ => Action::Ignored,

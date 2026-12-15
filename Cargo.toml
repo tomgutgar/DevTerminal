@@ -13,9 +13,9 @@ path = "src/main.rs"
 # ponytail: single crate; split into a per-module workspace when compile times justify it
 # No bollard/octocrab/kube-rs on purpose: the philosophy is to wrap the existing CLIs (docker, gh, kubectl)
 [dependencies]
-ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
+ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+toml = "1"
 anyhow = "1"
 sysinfo = "0.32"
 # Just for the dashboard date: `date +%A` does not exist on Windows and std
