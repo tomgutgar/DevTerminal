@@ -190,24 +190,33 @@ impl App {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        // Draw only when something may have changed: an idle tick costs no CPU.
+        let mut dirty = true;
         loop {
-            terminal.draw(|f| self.draw(f))?;
+            if std::mem::replace(&mut dirty, false) {
+                terminal.draw(|f| self.draw(f))?;
+            }
             // Deferred refresh: the frame with the new view is already painted.
             if self.pending_refresh {
                 self.pending_refresh = false;
                 self.refresh_active();
+                dirty = true;
                 continue;
             }
             if !event::poll(Duration::from_millis(250))? {
                 if let Ok(n) = self.updates.try_recv() {
                     self.behind = n;
+                    dirty = true;
                 }
                 if self.overlay.is_none() && self.last_refresh.elapsed() >= AUTO_REFRESH {
                     self.refresh_active();
+                    dirty = true;
                 }
                 continue;
             }
-            let quit = match event::read()? {
+            let event = event::read()?;
+            dirty = needs_redraw(&event);
+            let quit = match event {
                 Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key, terminal),
                 Event::Mouse(m) => self.mouse(m, terminal),
                 _ => false,
@@ -630,6 +639,20 @@ impl App {
     }
 }
 
+/// Events that can change the screen. Mouse moves arrive by the hundreds with
+/// capture on and must not trigger a frame each.
+fn needs_redraw(event: &Event) -> bool {
+    match event {
+        Event::Key(k) => k.kind == KeyEventKind::Press,
+        Event::Mouse(m) => matches!(
+            m.kind,
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ),
+        Event::Resize(..) => true,
+        _ => false,
+    }
+}
+
 fn point_in_rect(r: Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.x.saturating_add(r.width) && y >= r.y && y < r.y.saturating_add(r.height)
 }
@@ -657,7 +680,7 @@ fn tab_rects(area: Rect, titles: &[Line]) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer;
-    use ratatui::crossterm::event::KeyCode;
+    use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
     use ratatui::text::Line;
     use ratatui::widgets::{Block, Borders, Tabs, Widget};
@@ -675,6 +698,15 @@ mod tests {
             let shown: String = (r.x..r.x + r.width).map(|x| buf[(x, r.y)].symbol().to_string()).collect();
             assert_eq!(shown, format!(" {} ", t));
         }
+    }
+
+    #[test]
+    fn mouse_moves_do_not_redraw() {
+        let mouse = |kind| Event::Mouse(MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+        assert!(!super::needs_redraw(&mouse(MouseEventKind::Moved)));
+        assert!(super::needs_redraw(&mouse(MouseEventKind::ScrollUp)));
+        assert!(super::needs_redraw(&Event::Key(KeyCode::Enter.into())));
+        assert!(super::needs_redraw(&Event::Resize(80, 24)));
     }
 
     #[test]

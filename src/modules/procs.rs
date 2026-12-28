@@ -2,7 +2,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Frame;
-use sysinfo::{Pid, ProcessesToUpdate, System, ThreadKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, ThreadKind};
 
 use super::{Action, Module};
 use crate::i18n;
@@ -32,8 +32,10 @@ impl Module for Procs {
     }
 
     fn refresh(&mut self) {
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
-        // On Linux sysinfo also lists every thread of every program.
+        // Only what the list shows: the default also reads every thread, exe and disk I/O.
+        let what = ProcessRefreshKind::nothing().with_cpu().with_memory().without_tasks();
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+        // On Linux threads count as processes to sysinfo.
         let mut procs: Vec<_> =
             self.sys.processes().values().filter(|p| p.thread_kind() != Some(ThreadKind::Userland)).collect();
         procs.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
