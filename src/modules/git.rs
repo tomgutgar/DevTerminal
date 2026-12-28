@@ -52,17 +52,42 @@ fn status_color(line: &str) -> Color {
     }
 }
 
+/// Undoes git's C-style quoting (paths with spaces, quotes, tabs...).
+/// ponytail: octal escapes stay as they are; with quotePath=false only odd control bytes use them.
+fn unquote(path: &str) -> String {
+    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
+        return path.to_string();
+    };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some(e @ ('"' | '\\')) => out.push(e),
+            Some(e) => out.extend(['\\', e]),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// `git status --porcelain` line → (staged, path).
 pub fn parse_porcelain(line: &str) -> Option<(bool, String)> {
     if line.len() < 4 || !line.is_char_boundary(3) {
         return None;
     }
-    let x = line.chars().next()?;
-    let mut path = line[3..].to_string();
-    if let Some((_, new)) = path.split_once(" -> ") {
-        path = new.to_string(); // renames
+    let (xy, mut path) = (&line[..2], &line[3..]);
+    if xy.contains(['R', 'C']) {
+        path = path.split_once(" -> ").map_or(path, |(_, new)| new);
     }
-    Some((x != ' ' && x != '?', path))
+    // An unresolved conflict isn't staged: Space must `git add` it.
+    let staged = !xy.starts_with([' ', '?', 'U']) && !matches!(xy, "AA" | "DD" | "AU" | "DU");
+    Some((staged, unquote(path)))
 }
 
 impl GitMod {
@@ -161,7 +186,8 @@ impl Module for GitMod {
                 o.lines()
                     .filter(|l| !l.contains(" -> "))
                     .map(|l| {
-                        let name = l.trim_start_matches("* ").trim().to_string();
+                        // "* " = current, "+ " = checked out in another worktree
+                        let name = l.trim_start_matches(['*', '+', ' ']).trim().to_string();
                         (l.to_string(), name, None)
                     })
                     .collect()
@@ -246,7 +272,9 @@ impl Module for GitMod {
                     return Action::Handled;
                 };
                 let full = self.repo.as_ref().map(|r| r.join(&path)).unwrap_or_default();
-                Action::Interactive(vec![platform::editor(), full.display().to_string()])
+                let mut cmd = platform::editor();
+                cmd.push(full.display().to_string());
+                Action::Interactive(cmd)
             }
             KeyCode::Enter => match self.view {
                 0 => {
@@ -307,5 +335,12 @@ mod tests {
         assert_eq!(parse_porcelain("?? new.txt"), Some((false, "new.txt".into())));
         assert_eq!(parse_porcelain("R  old.txt -> new.txt"), Some((true, "new.txt".into())));
         assert_eq!(parse_porcelain(""), None);
+        // git quotes paths with spaces
+        assert_eq!(parse_porcelain(r#"?? "my file.txt""#), Some((false, "my file.txt".into())));
+        assert_eq!(parse_porcelain(r#"R  a.txt -> "b \"c\".txt""#), Some((true, r#"b "c".txt"#.into())));
+        assert_eq!(parse_porcelain(r#" M "a -> b""#), Some((false, "a -> b".into())));
+        // conflicts
+        assert_eq!(parse_porcelain("UU x"), Some((false, "x".into())));
+        assert_eq!(parse_porcelain("AA x"), Some((false, "x".into())));
     }
 }

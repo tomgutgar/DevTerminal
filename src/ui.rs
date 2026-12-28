@@ -1,7 +1,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState};
 use ratatui::Frame;
 
@@ -62,6 +62,7 @@ impl ListView {
     }
 
     pub fn set_items(&mut self, items: Vec<(String, String)>) {
+        let keep = self.selected_id();
         self.items = items
             .into_iter()
             .map(|(t, id)| {
@@ -69,11 +70,12 @@ impl ListView {
                 Row { line: Line::raw(t.clone()), text: t, text_lower, id }
             })
             .collect();
-        self.clamp();
+        self.reselect(keep);
     }
 
     /// Like `set_items`, but each row may set its own color (state: running, error...).
     pub fn set_items_styled(&mut self, items: Vec<(String, String, Option<Color>)>) {
+        let keep = self.selected_id();
         self.items = items
             .into_iter()
             .map(|(t, id, color)| {
@@ -85,11 +87,12 @@ impl ListView {
                 Row { line, text: t, text_lower, id }
             })
             .collect();
-        self.clamp();
+        self.reselect(keep);
     }
 
     /// Rows with multi-colored spans (title/value composition, URLs...).
     pub fn set_items_rich(&mut self, items: Vec<(Line<'static>, String)>) {
+        let keep = self.selected_id();
         self.items = items
             .into_iter()
             .map(|(line, id)| {
@@ -98,7 +101,7 @@ impl ListView {
                 Row { line, text, text_lower, id }
             })
             .collect();
-        self.clamp();
+        self.reselect(keep);
     }
 
     fn visible(&self) -> Vec<&Row> {
@@ -120,6 +123,22 @@ impl ListView {
         let row = self.state.selected().and_then(|i| vis.get(i))?;
         let out = if row.id.is_empty() { row.text.trim() } else { &row.id };
         (!out.is_empty()).then(|| out.to_string())
+    }
+
+    /// After new data: keep the same item selected, not the same row. Otherwise a
+    /// refresh that adds or reorders rows makes the next key hit another item.
+    fn reselect(&mut self, id: Option<String>) {
+        if let Some(id) = id.filter(|i| !i.is_empty()) {
+            let vis = self.visible();
+            // Ids can repeat (a port on IPv4 and IPv6): the current row goes first.
+            let same = self.state.selected().and_then(|i| vis.get(i)).is_some_and(|r| r.id == id);
+            if !same {
+                if let Some(i) = vis.iter().position(|r| r.id == id) {
+                    self.state.select(Some(i));
+                }
+            }
+        }
+        self.clamp();
     }
 
     fn clamp(&mut self) {
@@ -219,6 +238,34 @@ impl ListView {
     }
 }
 
+/// Text cut into rows of `width` cells, so the row count (and with it the end of
+/// the scroll) is known: ratatui's own wrap only tells it behind an unstable
+/// feature. Tabs become spaces because ratatui drops control characters.
+pub fn wrap(text: &str, width: u16) -> Vec<Line<'static>> {
+    let width = (width as usize).max(1);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let line = line.replace('\t', "    ");
+        let (mut row, mut used) = (String::new(), 0);
+        for c in line.chars().filter(|c| !c.is_control()) {
+            let w = if c.is_ascii() { 1 } else { Span::raw(c.to_string()).width() };
+            if used + w > width && !row.is_empty() {
+                rows.push(Line::raw(std::mem::take(&mut row)));
+                used = 0;
+            }
+            row.push(c);
+            used += w;
+        }
+        rows.push(Line::raw(row));
+    }
+    rows
+}
+
+/// Highest useful scroll: the last row at the bottom of a bordered `area`.
+pub fn max_scroll(rows: usize, area: Rect) -> u16 {
+    rows.saturating_sub(area.height.saturating_sub(2) as usize).min(u16::MAX as usize) as u16
+}
+
 /// Row index under `y` in a bordered list drawn at `area`, scrolled by `offset`.
 fn row_at(area: Rect, offset: usize, len: usize, y: u16) -> Option<usize> {
     if y <= area.y || y + 1 >= area.y + area.height {
@@ -231,6 +278,33 @@ fn row_at(area: Rect, offset: usize, len: usize, y: u16) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use ratatui::layout::Rect;
+
+    use super::{max_scroll, wrap, ListView};
+
+    #[test]
+    fn selection_follows_the_item() {
+        let rows = |ids: &[&str]| ids.iter().map(|i| (i.to_string(), i.to_string())).collect();
+        let mut l = ListView::new();
+        l.set_items(rows(&["a", "b", "c"]));
+        l.state.select(Some(1));
+        l.set_items(rows(&["new", "a", "b", "c"]));
+        assert_eq!(l.selected_id().as_deref(), Some("b"));
+        l.set_items(rows(&["new", "a", "c"])); // gone: same row
+        assert_eq!(l.selected_id().as_deref(), Some("c"));
+        l.set_items(rows(&["x", "x", "x"]));
+        l.state.select(Some(1));
+        l.set_items(rows(&["x", "x", "x"])); // repeated ids: stay put
+        assert_eq!(l.state.selected(), Some(1));
+    }
+
+    #[test]
+    fn wraps_and_scrolls_to_the_last_row() {
+        let rows = wrap("abcdefg\n\n\tñandú 日本\n", 5);
+        let text: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        assert_eq!(text, ["abcde", "fg", "", "    ñ", "andú ", "日本"]);
+        assert_eq!(max_scroll(rows.len(), Rect::new(0, 0, 7, 6)), 2);
+        assert_eq!(max_scroll(2, Rect::new(0, 0, 7, 6)), 0);
+    }
 
     #[test]
     fn click_to_row() {

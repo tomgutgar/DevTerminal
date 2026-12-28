@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, Clone)]
@@ -57,9 +57,11 @@ pub fn home() -> Option<PathBuf> {
 }
 
 pub fn load() -> Result<Config> {
-    match config_path().and_then(|p| fs::read_to_string(p).ok()) {
-        Some(s) => Ok(toml::from_str(&s)?),
-        None => Ok(Config::default()),
+    let Some(path) = config_path() else { return Ok(Config::default()) };
+    match fs::read_to_string(&path) {
+        Ok(s) => toml::from_str(&s).with_context(|| path.display().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
     }
 }
 

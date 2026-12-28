@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::Frame;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
-use super::{Action, Module};
+use super::{launch, Action, Module};
 use crate::config::{expand_home, Server};
 use crate::i18n;
 use crate::platform;
@@ -78,6 +78,16 @@ pub fn parse_ssh_config(text: &str) -> Vec<String> {
     hosts
 }
 
+/// Local address → (host for the URL, reachable from the network).
+/// Only loopback is private: a LAN address is exposed too.
+fn classify(addr: &str) -> (&str, bool) {
+    match addr {
+        "0.0.0.0" | "*" | "[::]" | "::" => ("localhost", true),
+        "127.0.0.1" | "[::1]" => ("localhost", false),
+        _ => (addr, !addr.starts_with("127.") && !addr.starts_with("[::ffff:127.")),
+    }
+}
+
 /// One `ss -tlnp` line → (host, port, process name, pid, exposed to the network).
 fn parse_ss_line(line: &str) -> Option<(String, String, String, String, bool)> {
     let cols: Vec<&str> = line.split_whitespace().collect();
@@ -86,9 +96,9 @@ fn parse_ss_line(line: &str) -> Option<(String, String, String, String, bool)> {
     }
     let local = *cols.get(3)?;
     let (addr, port) = local.rsplit_once(':')?;
-    let exposed = matches!(addr, "0.0.0.0" | "*" | "[::]" | "::");
-    let host = if exposed || addr == "127.0.0.1" || addr == "[::1]" { "localhost" } else { addr };
-    let proc_tok = cols.get(5).copied().unwrap_or("");
+    let (host, exposed) = classify(addr);
+    // Not a column: the name may contain spaces ("next-server (v15.1.0)").
+    let proc_tok = line.split_once("users:").map_or("", |(_, t)| t);
     let name = proc_tok.split('"').nth(1).unwrap_or("?").to_string();
     let pid = proc_tok
         .split("pid=")
@@ -113,8 +123,7 @@ fn parse_netstat_line(line: &str) -> Option<(String, String, String, bool)> {
         return None;
     }
     let (addr, port) = cols[1].rsplit_once(':')?;
-    let exposed = matches!(addr, "0.0.0.0" | "*" | "[::]");
-    let host = if exposed || addr == "127.0.0.1" || addr == "[::1]" { "localhost" } else { addr };
+    let (host, exposed) = classify(addr);
     Some((host.to_string(), port.to_string(), pid.to_string(), exposed))
 }
 
@@ -422,11 +431,7 @@ impl Module for Servers {
                 }
             }
             (0, KeyCode::Char('o')) | (0, KeyCode::Enter) => match id.split('\t').nth(1) {
-                Some(url) => Action::Run {
-                    cmd: platform::open_url(url),
-                    confirm: None,
-                    show: false,
-                },
+                Some(url) => launch(platform::open_url(url)),
                 None => Action::Handled,
             },
             (1, KeyCode::Enter) => Action::Interactive(id.split('\t').map(String::from).collect()),
@@ -516,6 +521,21 @@ mod tests {
         assert_eq!(name, "node");
         assert_eq!(pid, "12345");
         assert!(!exposed);
+    }
+
+    #[test]
+    fn parses_ss_name_with_spaces() {
+        let l = r#"LISTEN 0 511 *:3000 *:* users:(("next-server (v1",pid=4321,fd=22))"#;
+        let (_, _, name, pid, _) = parse_ss_line(l).unwrap();
+        assert_eq!((name.as_str(), pid.as_str()), ("next-server (v1", "4321"));
+    }
+
+    #[test]
+    fn only_loopback_is_private() {
+        assert_eq!(classify("192.168.1.5"), ("192.168.1.5", true));
+        assert_eq!(classify("127.0.0.53%lo"), ("127.0.0.53%lo", false));
+        assert_eq!(classify("[::ffff:127.0.0.1]"), ("[::ffff:127.0.0.1]", false));
+        assert_eq!(classify("[::1]"), ("localhost", false));
     }
 
     #[test]

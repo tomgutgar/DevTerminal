@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Frame;
 
-use super::{Action, Module};
+use super::{launch, Action, Module};
 use crate::i18n;
 use crate::runner::{has_bin, run_cmd};
 use crate::theme;
@@ -166,11 +166,7 @@ impl Module for GitHub {
                 None => Action::Handled,
             },
             KeyCode::Char('o') => match id {
-                Some(id) => Action::Run {
-                    cmd: self.gh(&[self.kind(), "view", &id, "--web"]),
-                    confirm: None,
-                    show: false,
-                },
+                Some(id) => launch(self.gh(&[self.kind(), "view", &id, "--web"])),
                 None => Action::Handled,
             },
             KeyCode::Char('x') if self.view == 3 => match id {

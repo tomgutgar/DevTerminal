@@ -50,6 +50,14 @@ pub enum Action {
     Show { title: String, text: String },
 }
 
+/// Opens something outside the TUI (the browser) without freezing it.
+fn launch(cmd: Vec<String>) -> Action {
+    match crate::runner::launch(&cmd) {
+        Ok(()) => Action::Handled,
+        Err(e) => Action::Show { title: "Error".into(), text: e.to_string() },
+    }
+}
+
 pub trait Module {
     fn title(&self) -> &'static str;
     fn refresh(&mut self);

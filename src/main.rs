@@ -26,7 +26,7 @@ use ratatui::widgets::{Clear, Paragraph, Tabs, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
 use modules::{Action, Module};
-use ui::{block, block_c, centered};
+use ui::{block, block_c, centered, max_scroll, wrap};
 
 /// Two clicks on the same row within this time = Enter.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -94,6 +94,7 @@ fn main() -> Result<()> {
         mouse_capture(false);
         hook(info);
     }));
+    platform::survive_ctrl_c();
     let mut terminal = ratatui::init();
     mouse_capture(true);
     let mut app = App::new(&cfg);
@@ -352,13 +353,12 @@ impl App {
         let Some(ov) = self.overlay.take() else { return };
         match ov {
             Overlay::Pane { title, text, scroll } => {
-                let max = text.lines().count().min(u16::MAX as usize) as u16;
                 let s = match key.code {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('a') | KeyCode::Enter => return,
                     KeyCode::Char('w') | KeyCode::Up => scroll.saturating_sub(1),
-                    KeyCode::Char('s') | KeyCode::Down => scroll.saturating_add(1).min(max),
+                    KeyCode::Char('s') | KeyCode::Down => scroll.saturating_add(1),
                     KeyCode::PageUp => scroll.saturating_sub(20),
-                    KeyCode::PageDown => scroll.saturating_add(20).min(max),
+                    KeyCode::PageDown => scroll.saturating_add(20),
                     _ => scroll,
                 };
                 self.overlay = Some(Overlay::Pane { title, text, scroll: s });
@@ -444,12 +444,17 @@ impl App {
         *terminal = ratatui::init();
         mouse_capture(true);
         let _ = terminal.clear();
-        if let Err(e) = status {
-            self.overlay = Some(Overlay::Pane {
-                title: i18n::text("Error", "Error").into(),
-                text: format!("{}: {e}", cmd[0]),
-                scroll: 0,
-            });
+        match status {
+            Ok(s) if s.success() => {}
+            // Its output is already off screen: at least say that it failed.
+            Ok(s) => self.notice = Some(format!("{}: {s}", cmd.join(" "))),
+            Err(e) => {
+                self.overlay = Some(Overlay::Pane {
+                    title: i18n::text("Error", "Error").into(),
+                    text: format!("{}: {e}", cmd[0]),
+                    scroll: 0,
+                });
+            }
         }
         self.refresh_active();
     }
@@ -560,16 +565,17 @@ impl App {
             None => Rect::default(),
         };
         let area = self.overlay_area;
-        match &self.overlay {
+        match &mut self.overlay {
             Some(Overlay::Pane { title, text, scroll }) => {
+                let rows = wrap(text, area.width.saturating_sub(2));
+                *scroll = (*scroll).min(max_scroll(rows.len(), area));
                 f.render_widget(Clear, area);
                 f.render_widget(
-                    Paragraph::new(text.as_str())
+                    Paragraph::new(rows)
                         .block(block(&format!(
                             "{title} — {}",
                             i18n::text("w/s scroll · Esc closes", "w/s desplazar · Esc cerrar")
                         )))
-                        .wrap(Wrap { trim: false })
                         .scroll((*scroll, 0)),
                     area,
                 );

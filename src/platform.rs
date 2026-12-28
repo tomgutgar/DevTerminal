@@ -121,11 +121,31 @@ pub fn ps(script: &str) -> Vec<String> {
     ])
 }
 
-/// The user's text editor.
-pub fn editor() -> String {
-    env::var("EDITOR")
-        .or_else(|_| env::var("VISUAL"))
-        .unwrap_or_else(|_| if WIN { "notepad".into() } else { "nano".into() })
+/// The user's text editor, as a command: `EDITOR` may carry arguments ("code --wait").
+pub fn editor() -> Vec<String> {
+    let set = |k| env::var(k).ok().filter(|v| !v.trim().is_empty());
+    match set("EDITOR").or_else(|| set("VISUAL")) {
+        // A path with spaces to an existing program is not split.
+        Some(e) if crate::runner::has_bin(&e) => vec![e],
+        Some(e) => e.split_whitespace().map(String::from).collect(),
+        None => s(&[if WIN { "notepad" } else { "nano" }]),
+    }
+}
+
+/// Ctrl+C in an interactive command (ping, logs...) reaches the whole console
+/// group: without a handler it would kill devc along with the command. A handler
+/// and not SIG_IGN, because children inherit "ignored" but not handlers.
+/// `signal` is in both libc and the Windows CRT, with SIGINT = 2.
+pub fn survive_ctrl_c() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    extern "C" fn on_sigint(_: i32) {
+        survive_ctrl_c(); // the Windows CRT resets the handler on each signal
+    }
+    let handler: extern "C" fn(i32) = on_sigint;
+    // SAFETY: `signal` is async-signal-safe and the handler touches nothing else.
+    unsafe { signal(2, handler as usize) };
 }
 
 /// Full-screen `git diff` of one file piped directly into `delta` without a shell.

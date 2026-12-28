@@ -26,8 +26,8 @@ struct Pm {
     clean: &'static [&'static str],
     /// The `updates` output is a table: drop everything up to the dashes row.
     table: bool,
-    /// In tables, minimum columns of a real row: drops the trailing summary
-    /// ("10 upgrades available.", translated to the Windows display language).
+    /// Minimum columns of a real row: drops the lines that come translated to the
+    /// system language ("10 upgrades available.", apt's "Listing... Done").
     min_cols: usize,
     /// Noise line prefixes in the `updates` output.
     noise: &'static [&'static str],
@@ -87,7 +87,7 @@ const PMS: &[Pm] = &[
         remove: &["apt", "remove", "--purge", "--", "{}"],
         clean: &["apt", "autoremove", "--purge"],
         table: false,
-        min_cols: 0,
+        min_cols: 4,
         noise: &["Listing", "WARNING", "N:", "W:"],
     },
     Pm {
@@ -384,6 +384,8 @@ mod tests {
         let rows = clean(pm("apt"), "Listing... Done\nvim/stable 2:9.1 amd64 [upgradable from: 2:9.0]\n");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].1, "vim/stable");
+
+        assert!(clean(pm("apt"), "Listando... Hecho\n").is_empty()); // translated
 
         let out = "Last metadata expiration check: 0:12:01 ago.\n\nkernel.x86_64   6.11.4-201   updates\n";
         let rows = clean(pm("dnf"), out);

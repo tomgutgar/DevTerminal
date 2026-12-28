@@ -1,7 +1,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::{Action, Module};
@@ -9,7 +9,7 @@ use crate::i18n;
 use crate::platform;
 use crate::runner::{has_bin, run_cmd};
 use crate::theme;
-use crate::ui::{block_c, ListView};
+use crate::ui::{block_c, max_scroll, wrap, ListView};
 
 const VIEWS: [&str; 2] = ["Logs", "Services"];
 
@@ -47,10 +47,6 @@ impl Logs {
         }
     }
 
-    fn tail_scroll(&self) -> u16 {
-        (self.text.lines().count().min(u16::MAX as usize) as u16).saturating_sub(20)
-    }
-
     fn refresh_logs(&mut self) {
         if !platform::WIN && !has_bin("journalctl") {
             self.text = i18n::text("journalctl not available", "journalctl no está disponible").into();
@@ -82,10 +78,6 @@ impl Logs {
             c
         };
         self.text = run_cmd(&cmd).unwrap_or_else(|e| e.to_string());
-        // Keep following the tail only if the user hasn't scrolled up.
-        if self.at_bottom {
-            self.scroll = self.tail_scroll();
-        }
     }
 
     fn refresh_services(&mut self) {
@@ -212,11 +204,17 @@ impl Module for Logs {
         } else {
             format!("{} · [{source} · {}]", i18n::text("System", "Sistema"), i18n::text("all", "todo"))
         };
+        let rows = wrap(&self.text, area.width.saturating_sub(2));
+        let max = max_scroll(rows.len(), area);
+        // Keep following the tail unless the user has scrolled up.
+        self.at_bottom |= self.scroll >= max;
+        if self.at_bottom {
+            self.scroll = max;
+        }
         f.render_widget(
-            Paragraph::new(self.text.as_str())
+            Paragraph::new(rows)
                 .style(Style::default().fg(self.accent()))
                 .block(block_c(&title, self.accent()))
-                .wrap(Wrap { trim: false })
                 .scroll((self.scroll, 0)),
             area,
         );
@@ -250,7 +248,6 @@ impl Module for Logs {
             }
             KeyCode::Char('s') | KeyCode::Down => {
                 self.scroll = self.scroll.saturating_add(1);
-                self.at_bottom = self.scroll >= self.tail_scroll();
                 Action::Handled
             }
             KeyCode::PageUp => {
@@ -260,7 +257,6 @@ impl Module for Logs {
             }
             KeyCode::PageDown => {
                 self.scroll = self.scroll.saturating_add(20);
-                self.at_bottom = self.scroll >= self.tail_scroll();
                 Action::Handled
             }
             KeyCode::Char('e') => {

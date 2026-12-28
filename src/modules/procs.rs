@@ -2,7 +2,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Frame;
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessesToUpdate, System, ThreadKind};
 
 use super::{Action, Module};
 use crate::i18n;
@@ -33,11 +33,12 @@ impl Module for Procs {
 
     fn refresh(&mut self) {
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
-        let mut procs: Vec<_> = self.sys.processes().values().collect();
+        // On Linux sysinfo also lists every thread of every program.
+        let mut procs: Vec<_> =
+            self.sys.processes().values().filter(|p| p.thread_kind() != Some(ThreadKind::Userland)).collect();
         procs.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
         let rows: Vec<_> = procs
             .iter()
-            .take(400)
             .map(|p| {
                 (
                     format!(
@@ -51,7 +52,13 @@ impl Module for Procs {
                 )
             })
             .collect();
+        // The selection follows its process, except on the first row: that one
+        // means "whatever uses the most CPU".
+        let top = self.list.state.selected() == Some(0);
         self.list.set_items(rows);
+        if top {
+            self.list.state.select(Some(0));
+        }
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect) {
@@ -65,15 +72,21 @@ impl Module for Procs {
         let Some(pid) = self.list.selected_id().filter(|s| !s.is_empty()) else {
             return Action::Ignored;
         };
+        let name = pid
+            .parse()
+            .ok()
+            .and_then(|n| self.sys.process(Pid::from_u32(n)))
+            .map(|p| p.name().to_string_lossy().into_owned())
+            .unwrap_or_default();
         match key.code {
             KeyCode::Char('k') => Action::Run {
                 cmd: platform::kill(&pid, false),
-                confirm: Some(if i18n::es() { format!("¿Finalizar el proceso {pid}?") } else { format!("Kill process {pid}?") }),
+                confirm: Some(if i18n::es() { format!("¿Finalizar el proceso {pid} ({name})?") } else { format!("Kill process {pid} ({name})?") }),
                 show: false,
             },
             KeyCode::Char('K') => Action::Run {
                 cmd: platform::kill(&pid, true),
-                confirm: Some(if i18n::es() { format!("¿Forzar la finalización del proceso {pid}?") } else { format!("Force-kill process {pid}?") }),
+                confirm: Some(if i18n::es() { format!("¿Forzar la finalización del proceso {pid} ({name})?") } else { format!("Force-kill process {pid} ({name})?") }),
                 show: false,
             },
             KeyCode::Char('n') => {

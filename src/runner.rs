@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{bail, Result};
 
@@ -26,17 +27,77 @@ pub fn run_cmd(cmd: &[String]) -> Result<String> {
 
 /// Like `run_cmd`, but returns the output even when the exit code isn't 0:
 /// `pacman -Qu` exits 1 with no updates and `dnf check-update` exits 100
-/// precisely when there *are* some.
+/// precisely when there *are* some. A failure that only wrote to stderr is
+/// still an error, not "no updates".
 pub fn run_out(cmd: &[String]) -> Result<String> {
     let out = output(cmd)?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && stdout.trim().is_empty() && !stderr.trim().is_empty() {
+        bail!("{}", stderr.trim_end());
+    }
+    Ok(stdout)
 }
 
 fn output(cmd: &[String]) -> Result<std::process::Output> {
     if cmd.is_empty() {
         bail!("empty command");
     }
-    Ok(Command::new(program(&cmd[0])).args(&cmd[1..]).output()?)
+    // No git credential prompt behind the TUI: it would look like a hang.
+    Ok(Command::new(program(&cmd[0]))
+        .args(&cmd[1..])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()?)
+}
+
+/// Like `run_cmd`, but stdout and stderr share one pipe, in the order they were
+/// written: `docker logs` replays the container's stderr on its own stderr.
+pub fn run_merged(cmd: &[String]) -> Result<String> {
+    if cmd.is_empty() {
+        bail!("empty command");
+    }
+    let (mut rx, tx) = std::io::pipe()?;
+    let mut child = Command::new(program(&cmd[0]))
+        .args(&cmd[1..])
+        .stdin(Stdio::null())
+        .stdout(tx.try_clone()?)
+        .stderr(tx)
+        .spawn()?;
+    // The Command (and its copies of `tx`) is already dropped: EOF when the child ends.
+    let mut out = Vec::new();
+    rx.read_to_end(&mut out)?;
+    let out = String::from_utf8_lossy(&out).into_owned();
+    if child.wait()?.success() {
+        Ok(out)
+    } else {
+        bail!("{}", out.trim_end())
+    }
+}
+
+/// Starts a command that may stay in the foreground (`xdg-open` with no browser
+/// running yet *is* the browser) without waiting for it to end. Only an early
+/// failure is reported.
+pub fn launch(cmd: &[String]) -> Result<()> {
+    if cmd.is_empty() {
+        bail!("empty command");
+    }
+    let mut c = Command::new(program(&cmd[0]));
+    c.args(&cmd[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own group: a Ctrl+C in a later interactive command must not reach it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn()?;
+    for _ in 0..20 {
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(());
+            }
+            bail!("{}: {status}", cmd.join(" "));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::spawn(move || child.wait()); // reap it
+    Ok(())
 }
 
 /// Full path of the binary if it is in PATH, else its bare name (so the spawn
@@ -137,7 +198,10 @@ pub fn copy_clip(text: &str) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     child.stdin.take().unwrap().write_all(text.as_bytes())?;
-    child.wait()?;
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("{}: {status}", cmd[0]);
+    }
     Ok(())
 }
 
@@ -172,4 +236,34 @@ pub fn notify(summary: &str, body: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Vec<String> {
+        ["sh", "-c", script].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn merged_output_keeps_stderr_in_order() {
+        assert_eq!(run_merged(&sh("echo a; echo b >&2; echo c")).unwrap(), "a\nb\nc\n");
+        assert_eq!(run_merged(&sh("echo bad >&2; exit 3")).unwrap_err().to_string(), "bad");
+    }
+
+    #[test]
+    fn run_out_tells_failure_from_no_updates() {
+        assert_eq!(run_out(&sh("echo pkg; exit 100")).unwrap(), "pkg\n"); // dnf: updates
+        assert_eq!(run_out(&sh("exit 1")).unwrap(), ""); // pacman -Qu: none
+        assert!(run_out(&sh("echo 'no network' >&2; exit 1")).is_err());
+    }
+
+    #[test]
+    fn launch_does_not_wait_but_reports_early_failure() {
+        let start = std::time::Instant::now();
+        assert!(launch(&sh("sleep 4")).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(launch(&sh("exit 3")).is_err());
+    }
 }

@@ -5,7 +5,7 @@ use ratatui::Frame;
 
 use super::{Action, Module};
 use crate::i18n;
-use crate::runner::{has_bin, run_cmd};
+use crate::runner::{has_bin, run_cmd, run_merged};
 use crate::theme;
 use crate::ui::ListView;
 
@@ -28,16 +28,18 @@ fn d(args: &[&str]) -> Vec<String> {
     v
 }
 
-/// `docker compose ls --all --format "{{.Name}}\t{{.Status}}\t{{.ConfigFiles}}"` line
-/// → (project, status, compose file).
+/// `docker compose ls --all` line → (project, status, compose file). Its
+/// `--format` only takes table or json, not templates; the table pads its
+/// columns with at least 3 spaces, so single spaces in a path survive.
 /// ponytail: if there are several files (comma-separated) the first one is used.
 pub fn parse_compose_line(line: &str) -> Option<(String, String, String)> {
-    let cols: Vec<&str> = line.split('\t').collect();
-    if cols.len() < 3 || cols[0].trim().is_empty() || cols[0] == "NAME" {
+    let line = line.replace("   ", "\t");
+    let cols: Vec<&str> = line.split('\t').map(str::trim).filter(|c| !c.is_empty()).collect();
+    if cols.len() < 3 || cols[0] == "NAME" {
         return None;
     }
-    let file = cols[2].trim().split(',').next().unwrap_or("").trim().to_string();
-    Some((cols[0].trim().to_string(), cols[1].trim().to_string(), file))
+    let file = cols[2].split(',').next().unwrap_or("").trim().to_string();
+    Some((cols[0].to_string(), cols[1].to_string(), file))
 }
 
 impl Module for Docker {
@@ -55,13 +57,7 @@ impl Module for Docker {
             return;
         }
         if self.view == 4 {
-            let rows: Vec<_> = run_cmd(&d(&[
-                "compose",
-                "ls",
-                "--all",
-                "--format",
-                "{{.Name}}\t{{.Status}}\t{{.ConfigFiles}}",
-            ]))
+            let rows: Vec<_> = run_cmd(&d(&["compose", "ls", "--all"]))
                 .map(|o| {
                     o.lines()
                         .filter_map(parse_compose_line)
@@ -155,7 +151,7 @@ impl Module for Docker {
             (0, KeyCode::Char('x')) => Action::Run { cmd: d(&["stop", &id]), confirm: None, show: false },
             (0, KeyCode::Char('t')) => Action::Run { cmd: d(&["restart", &id]), confirm: None, show: false },
             (0, KeyCode::Enter) => {
-                let logs = run_cmd(&d(&["logs", "--tail", "300", &id])).unwrap_or_else(|e| e.to_string());
+                let logs = run_merged(&d(&["logs", "--tail", "300", &id])).unwrap_or_else(|e| e.to_string());
                 Action::Show { title: format!("logs {id}"), text: logs }
             }
             (0, KeyCode::Char('e')) => Action::Interactive(d(&["exec", "-it", &id, "sh"])),
@@ -230,6 +226,11 @@ mod tests {
         assert_eq!(
             parse_compose_line("myapp\trunning(3)\t/home/x/compose.yaml"),
             Some(("myapp".into(), "running(3)".into(), "/home/x/compose.yaml".into()))
+        );
+        assert_eq!(parse_compose_line("NAME                STATUS              CONFIG FILES"), None);
+        assert_eq!(
+            parse_compose_line("web                 exited(1), running(2)   /srv/My App/compose.yaml"),
+            Some(("web".into(), "exited(1), running(2)".into(), "/srv/My App/compose.yaml".into()))
         );
         assert_eq!(
             parse_compose_line("other\texited(1)\t/a/docker-compose.yml,/a/override.yml"),
