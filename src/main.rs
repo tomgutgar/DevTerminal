@@ -10,9 +10,6 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-/// Auto-refresh cadence for the active module (dashboard, ports, docker...).
-const AUTO_REFRESH: Duration = Duration::from_secs(3);
-
 use anyhow::{bail, Result};
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -208,7 +205,8 @@ impl App {
                     self.behind = n;
                     dirty = true;
                 }
-                if self.overlay.is_none() && self.last_refresh.elapsed() >= AUTO_REFRESH {
+                let every = self.modules[self.active].refresh_every();
+                if self.overlay.is_none() && self.last_refresh.elapsed() >= every {
                     self.refresh_active();
                     dirty = true;
                 }

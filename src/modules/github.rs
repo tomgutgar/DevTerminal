@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -78,6 +80,11 @@ impl Module for GitHub {
 
     fn title(&self) -> &'static str {
         "GitHub"
+    }
+
+    // Every refresh is a GitHub API call (rate limited).
+    fn refresh_every(&self) -> Duration {
+        Duration::from_secs(30)
     }
 
     fn refresh(&mut self) {

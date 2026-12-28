@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -235,6 +237,11 @@ impl Module for Packages {
 
     fn title(&self) -> &'static str {
         i18n::text("Packages", "Paquetes")
+    }
+
+    // `apt list` alone takes ~0.6 s of CPU; `checkupdates` downloads the package db.
+    fn refresh_every(&self) -> Duration {
+        Duration::from_secs(60)
     }
 
     fn refresh(&mut self) {

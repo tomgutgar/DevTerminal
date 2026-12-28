@@ -8,6 +8,8 @@ pub mod packages;
 pub mod procs;
 pub mod servers;
 
+use std::time::Duration;
+
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -61,6 +63,11 @@ fn launch(cmd: Vec<String>) -> Action {
 pub trait Module {
     fn title(&self) -> &'static str;
     fn refresh(&mut self);
+    /// Auto-refresh cadence while on screen. Refreshing blocks the UI, so
+    /// modules with a slow or network-bound command raise it (R is immediate).
+    fn refresh_every(&self) -> Duration {
+        Duration::from_secs(3)
+    }
     fn draw(&mut self, f: &mut Frame, area: Rect);
     fn on_key(&mut self, key: KeyEvent) -> Action;
     /// The module's own shortcuts for the bottom bar.
