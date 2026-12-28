@@ -30,10 +30,11 @@ impl Dashboard {
     pub fn new() -> Self {
         Self {
             sys: System::new_with_specifics(
-                RefreshKind::new()
+                RefreshKind::nothing()
                     .with_cpu(CpuRefreshKind::everything())
                     .with_memory(MemoryRefreshKind::everything()),
-            ),
+            )
+            .expect("sysinfo supports Linux and Windows"),
             cpu: 0.0,
             mem: (0, 1),
             swap: (0, 1),
@@ -108,6 +109,7 @@ impl Module for Dashboard {
         let mut seen = HashSet::new();
         self.disks = Disks::new_with_refreshed_list()
             .iter()
+            .flat_map(|disks| disks.iter())
             .filter(|d| seen.insert((d.name().to_owned(), d.total_space())))
             .map(|d| {
                 let total = d.total_space();
@@ -116,12 +118,12 @@ impl Module for Dashboard {
             })
             .collect();
 
-        // load_average doesn't exist on Windows (sysinfo returns zeros).
-        let load = System::load_average();
-        let load_txt = if platform::WIN {
-            i18n::text("n/a on Windows", "no disponible en Windows").to_string()
-        } else {
-            format!("{:.2} {:.2} {:.2}", load.one, load.five, load.fifteen)
+        // load_average doesn't exist on Windows.
+        let load_txt = match System::load_average() {
+            Ok(load) if !platform::WIN => {
+                format!("{:.2} {:.2} {:.2}", load.one, load.five, load.fifteen)
+            }
+            _ => i18n::text("n/a", "no disponible").to_string(),
         };
         // ponytail: docker is queried on refresh, not live; async refresh when it hurts
         let docker = if runner::has_bin("docker") {
@@ -146,7 +148,7 @@ impl Module for Dashboard {
         } else {
             i18n::text("not installed", "no instalado").into()
         };
-        let up = System::uptime();
+        let up = System::uptime().unwrap_or_default();
         self.info = vec![
             (
                 i18n::text("Host", "Equipo"),

@@ -18,7 +18,7 @@ pub struct Procs {
 
 impl Procs {
     pub fn new() -> Self {
-        Self { sys: System::new(), list: ListView::new() }
+        Self { sys: System::new().expect("sysinfo supports Linux and Windows"), list: ListView::new() }
     }
 }
 

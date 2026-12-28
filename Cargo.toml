@@ -17,7 +17,7 @@ ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 anyhow = "1"
-sysinfo = "0.32"
+sysinfo = "0.40"
 # Just for the dashboard date: `date +%A` does not exist on Windows and std
 # knows nothing about time zones.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

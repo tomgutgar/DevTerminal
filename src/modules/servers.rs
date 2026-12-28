@@ -129,7 +129,7 @@ fn parse_netstat_line(line: &str) -> Option<(String, String, String, bool)> {
 
 impl Servers {
     pub fn new(servers: Vec<Server>) -> Self {
-        Self { view: 0, list: ListView::new(), servers, show_all: false, sys: System::new() }
+        Self { view: 0, list: ListView::new(), servers, show_all: false, sys: System::new().expect("sysinfo supports Linux and Windows") }
     }
 
     /// Each port is drawn as a real URL (the terminal opens it with Ctrl+click)
